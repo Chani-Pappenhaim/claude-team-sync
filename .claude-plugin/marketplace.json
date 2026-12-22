@@ -1,0 +1,12 @@
+{
+  "name": "team-tools",
+  "description": "Tools for teams that work with Claude Code",
+  "owner": { "name": "Team" },
+  "plugins": [
+    {
+      "name": "team-sync",
+      "source": "./plugins/team-sync",
+      "description": "Messages, questions and status between teammates working on the same project"
+    }
+  ]
+}
