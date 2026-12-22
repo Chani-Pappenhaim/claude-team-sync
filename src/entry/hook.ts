@@ -1,0 +1,48 @@
+import { text } from 'node:stream/consumers';
+import { z } from 'zod';
+import { openTeam, projectFolder, type Team } from './compose.ts';
+import { announcement, contextFor } from './present.ts';
+
+const NETWORK_BUDGET_MS = 6000;
+const STALE_MS = 60_000;
+
+const inputSchema = z.object({
+  session_id: z.string(),
+  hook_event_name: z.enum(['SessionStart', 'UserPromptSubmit', 'PostToolUse']),
+  cwd: z.string().optional(),
+  agent_id: z.string().optional(),
+});
+type HookInput = z.infer<typeof inputSchema>;
+
+/** Updates the local copy, giving up quietly when the network is slow or absent. */
+async function refresh({ roster, channel }: Team, event: HookInput['hook_event_name']): Promise<void> {
+  if (event === 'PostToolUse' || !channel) return;
+  const work = event === 'SessionStart' ? [roster.members(), channel.messenger.sync(true)] : [channel.messenger.syncIfOlderThan(STALE_MS)];
+  await Promise.race([Promise.allSettled(work), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
+}
+
+async function run(input: HookInput): Promise<object | null> {
+  if (input.agent_id) return null;
+  const team = await openTeam(process.env.CLAUDE_PROJECT_DIR ? projectFolder() : (input.cwd ?? projectFolder()), NETWORK_BUDGET_MS);
+  if (!team?.channel) return null;
+  await refresh(team, input.hook_event_name);
+  const { inbox, project } = team.channel;
+  const fresh = inbox.take(input.session_id);
+  const overview = input.hook_event_name === 'SessionStart' ? inbox.overview() : null;
+  const context = contextFor(fresh, overview, team.roster.known(), input.hook_event_name === 'PostToolUse');
+  if (!context) return null;
+  const notice = announcement(fresh);
+  return {
+    ...(notice && { systemMessage: `📬 ${notice} (${project.name})` }),
+    hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: context },
+  };
+}
+
+// A messaging problem must never interrupt the user's own work.
+try {
+  const output = await run(inputSchema.parse(JSON.parse(await text(process.stdin))));
+  if (output) await new Promise((resolve) => process.stdout.write(JSON.stringify(output), resolve));
+} catch (error) {
+  process.stderr.write(`team-sync: ${error instanceof Error ? error.message : 'unexpected problem'}\n`);
+}
+process.exit(0);
