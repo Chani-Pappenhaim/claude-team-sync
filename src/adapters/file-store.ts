@@ -1,0 +1,85 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { LocalStore } from '../app/ports.ts';
+
+const KEEP_MS = 30 * 24 * 60 * 60_000;
+const RENAME_ATTEMPTS = 20;
+
+export const defaultFolder = () => process.env.TEAM_SYNC_HOME || path.join(os.homedir(), '.claude-team-sync');
+
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Keeps private data as files in the user's home folder. */
+export class FileStore implements LocalStore {
+  private readonly folder: string;
+
+  constructor(folder = defaultFolder()) {
+    this.folder = folder;
+  }
+
+  read<T>(name: string): T | null {
+    let text: string;
+    try {
+      text = fs.readFileSync(this.file(name), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    return JSON.parse(text) as T;
+  }
+
+  /** Replaces the file in one step, so that other programs never read half of it. */
+  write(name: string, value: unknown): void {
+    const target = this.prepare(name);
+    const temporary = `${target}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return fs.renameSync(temporary, target);
+      } catch (error) {
+        if (attempt === RENAME_ATTEMPTS) {
+          fs.rmSync(temporary, { force: true });
+          throw error;
+        }
+        pause(10);
+      }
+    }
+  }
+
+  names(folder: string): string[] {
+    try {
+      return fs.readdirSync(path.join(this.folder, folder)).filter((f) => f.endsWith('.json')).map((f) => `${folder}/${f.slice(0, -5)}`);
+    } catch {
+      return [];
+    }
+  }
+
+  claim(name: string): boolean {
+    try {
+      fs.closeSync(fs.openSync(this.prepare(name), 'wx'));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw error;
+    }
+  }
+
+  prune(folder: string): void {
+    for (const name of this.names(folder)) {
+      const file = this.file(name);
+      const age = Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > KEEP_MS) fs.rmSync(file, { force: true });
+    }
+  }
+
+  private file(name: string): string {
+    return path.join(this.folder, `${name}.json`);
+  }
+
+  private prepare(name: string): string {
+    const target = this.file(name);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    return target;
+  }
+}
