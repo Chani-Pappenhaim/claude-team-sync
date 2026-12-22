@@ -8,7 +8,7 @@
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs"], "timeout": 10 }] }
     ],
     "PostToolUse": [
-      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs"], "timeout": 5 }] }
+      { "matcher": "Edit|Write|Bash|PowerShell", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs"], "timeout": 5 }] }
     ]
   }
 }

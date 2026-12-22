@@ -1,9 +1,23 @@
 {
   "testRunner": "vitest",
-  "mutate": ["src/core/**/*.ts", "src/app/**/*.ts", "src/adapters/node-crypto.ts", "!src/app/ports.ts"],
+  "mutate": [
+    "src/core/**/*.ts",
+    "src/app/**/*.ts",
+    "src/adapters/node-crypto.ts",
+    "!src/app/ports.ts"
+  ],
   "coverageAnalysis": "perTest",
-  "concurrency": 6,
+  "concurrency": 11,
   "ignoreStatic": true,
-  "reporters": ["clear-text", "json"],
-  "clearTextReporter": { "allowColor": false, "logTests": false, "reportTests": false, "reportMutants": false }
+  "reporters": [
+    "clear-text",
+    "json"
+  ],
+  "clearTextReporter": {
+    "allowColor": false,
+    "logTests": false,
+    "reportTests": false,
+    "reportMutants": false
+  },
+  "incremental": true
 }
