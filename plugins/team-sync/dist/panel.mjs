@@ -169,21 +169,34 @@ function connectPage(links, project, groups, chosen, message) {
   ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות, התיקיות והפרויקטים נשארים רק במחשב שלך.</p>
   <p class="soft">פרויקט של קלוד (Projects) מופיע כאן אחרי ששיחה אחת שלו רצה במחשב הזה. שיחות שרצות בענן אי אפשר לחבר.</p>${back(links)}`);
 }
-function teamPage(links, { project, members, user, opener }, message) {
+/** The members that this person may remove: a lead may remove anyone except herself and whoever opened the project. */
+function removable({ members, user, opener }) {
+	return members.some((m) => m.id === user && m.isLead) ? members.filter((m) => m.id !== user && m.id !== opener) : [];
+}
+function teamPage(links, state, message) {
+	const { project, members, user, opener } = state;
+	const canRemove = removable(state);
 	const isLead = members.some((m) => m.id === user && m.isLead);
 	const hidden = (m) => `<input type="hidden" name="person" value="${escape(m.id)}">`;
 	const manage = (m) => {
-		if (!isLead || m.id === user || m.id === opener) return "";
+		if (!canRemove.includes(m)) return "";
 		return `<details><summary>ניהול</summary><div class="actions">${user === opener ? form(inProject(links, project, "role"), `${hidden(m)}<input type="hidden" name="lead" value="${m.isLead ? "no" : "yes"}"><button class="quiet">${m.isLead ? "ביטול ראש צוות" : "מינוי לראש צוות"}</button>`) : ""}${form(inProject(links, project, "remove"), `${hidden(m)}<button class="quiet">הסרה מהצוות</button>`)}</div></details>`;
 	};
 	const row = (m) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? "ראש צוות" : ""}</span></div>${manage(m)}</li>`;
 	return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join("")}</ul>
   <p><a class="quiet" href="${inProject(links, project, "connect")}">חיבור השיחות שלי</a></p>
-  ${isLead ? `<a class="button" href="${inProject(links, project, "add")}">צירוף בנות</a>` : "<p>רק ראש צוות יכולה לצרף בנות.</p>"}
+  ${isLead ? `<a class="button" href="${inProject(links, project, "add")}">צירוף בנות</a>${canRemove.length > 1 ? `<p class="soft"><a class="quiet" href="${inProject(links, project, "remove")}">הסרת כמה בנות</a></p>` : ""}` : "<p>רק ראש צוות יכולה לצרף בנות.</p>"}
   <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
 }
 function addPage(links, project, list) {
 	return page("צירוף בנות", `${list.length > 0 ? form(inProject(links, project, "add"), `${people(`את מי לצרף ל-${name(project.name)}?`, list, "checkbox")}<button class="button">צירוף</button>`) : "<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>"}
+  <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
+}
+function removePage(links, state) {
+	const { project } = state;
+	const list = removable(state);
+	return page("הסרת בנות", `${list.length > 0 ? form(inProject(links, project, "remove"), `${people(`את מי להסיר מ-${name(project.name)}?`, list, "checkbox")}<button class="button">הסרה מהצוות</button>`) : "<p>אין בצוות בנות שאפשר להסיר.</p>"}
+  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 const byePage = ({ base }) => page("התנתקת", `<p>החיבור ל-Slack נמחק מהמחשב הזה.</p>${form(`${base}/join`, "<button class=\"quiet\">חיבור מחדש</button>")}`);
@@ -282,12 +295,13 @@ var Panel = class {
 		const roster = this.parts.roster(settings, project);
 		const members = await roster.refresh();
 		if (part === "add") return { html: addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
-		return { html: teamPage(this.links, {
+		const state = {
 			project,
 			members,
 			user: settings.user,
 			opener: roster.opener()
-		}, message) };
+		};
+		return { html: part === "remove" ? removePage(this.links, state) : teamPage(this.links, state, message) };
 	}
 	async act(action, id, part, form) {
 		if (action === "join") return this.join();
@@ -335,7 +349,7 @@ var Panel = class {
 				};
 			case "remove": return {
 				goTo: team,
-				message: `${(await roster.dismiss(person)).name} כבר לא בצוות.`
+				message: await this.dismiss(roster, form.getAll("person"))
 			};
 			case "role":
 				await roster.setLead(person, form.get("lead") === "yes");
@@ -345,6 +359,20 @@ var Panel = class {
 				};
 			default: return {};
 		}
+	}
+	/** Removes everyone who was chosen, also when one of them cannot be removed, and tells what happened. */
+	async dismiss(roster, chosen) {
+		const removed = [];
+		const problems = [];
+		for (const person of chosen) {
+			const known = roster.known().find((m) => m.id === person)?.name ?? person;
+			try {
+				removed.push((await roster.dismiss(person)).name);
+			} catch (error) {
+				problems.push(`${known} לא הוסרה. ${explain(error)}`);
+			}
+		}
+		return [...removed.length > 0 ? [`${new Intl.ListFormat("he").format(removed)} כבר לא בצוות.`] : [], ...problems].join(" ") || "לא נבחר אף אחד.";
 	}
 	async join() {
 		if (!await this.parts.installer.isInstalled()) await this.parts.installer.install();
