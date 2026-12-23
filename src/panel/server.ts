@@ -142,7 +142,7 @@ export class Panel {
     const members = await roster.refresh();
     if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
     const state = { project, members, user: settings.user, opener: roster.opener() };
-    return { html: part === 'remove' ? pages.removePage(this.links, state) : pages.teamPage(this.links, state, message) };
+    return { html: part === 'edit' ? pages.editPage(this.links, state, message) : pages.teamPage(this.links, state, message) };
   }
 
   private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
@@ -178,10 +178,10 @@ export class Panel {
         return { goTo: team, message: form.has('person') ? 'הצירוף הושלם.' : 'לא נבחר אף אחד.' };
       }
       case 'remove':
-        return { goTo: team, message: await this.dismiss(roster, form.getAll('person')) };
+        return { goTo: `${team}/edit`, message: await this.dismiss(roster, form.getAll('person')) };
       case 'role':
         await roster.setLead(person, form.get('lead') === 'yes');
-        return { goTo: team, message: 'התפקיד עודכן.' };
+        return { goTo: `${team}/edit`, message: 'התפקיד עודכן.' };
       default:
         return {};
     }
