@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FileStore } from '../src/adapters/file-store.ts';
 import { FakeSlack } from './support/fake-slack.ts';
 import { temporaryFolder } from './support/team.ts';
 
@@ -14,7 +15,7 @@ let folder = '';
 
 /** One person's Claude Code: the plugin's server and its hooks, as separate programs. */
 async function claudeOf(user: string) {
-  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000', CLAUDE_CODE_SESSION_ID: 's1' };
+  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), CLAUDE_CONFIG_DIR: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000', CLAUDE_CODE_SESSION_ID: 's1' };
   const server = spawn(process.execPath, [path.join(dist, 'mcp-server.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   running.push(server);
   const waiting = new Map<number, (value: any) => void>();
@@ -35,6 +36,7 @@ async function claudeOf(user: string) {
     return JSON.parse(await execFileAsync(process.execPath, [path.join(dist, 'approve.mjs')], env, input)).hookSpecificOutput;
   };
   return {
+    env,
     approval,
     tools: async () => (await request('tools/list', {})).result.tools.map((t: { name: string }) => t.name),
     /** Asks for approval first, as Claude Code does, unless told not to. */
@@ -101,6 +103,17 @@ describe('Feature: the bundled plugin', () => {
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
 
     expect(await rachel.hook('SessionStart', { session_id: 'other' })).toBeNull();
+    await rachel.hook('SessionStart', { source: 'resume' });
+
+    // A new conversation of a Claude project that she connected as a whole, in another folder.
+    const local = new FileStore(rachel.env.TEAM_SYNC_HOME);
+    const [links] = local.names('links');
+    const saved = local.read<{ conversations: Record<string, object> }>(links!)!;
+    local.write(links!, { ...saved, claudeProjects: { chan_1: Object.values(saved.conversations)[0] } });
+    const records = path.join(rachel.env.CLAUDE_CONFIG_DIR, 'projects', 'elsewhere');
+    fs.mkdirSync(records, { recursive: true });
+    fs.writeFileSync(path.join(records, 'thread.jsonl'), JSON.stringify({ type: 'user', message: { content: '<wake reason="mention">\n<project id="chan_1" type="project">' } }));
+    expect((await rachel.hook('SessionStart', { session_id: 'thread' })).hookSpecificOutput.additionalContext).toContain('מסך התחברות');
     await rachel.hook('SessionStart', { source: 'resume' });
 
     const question = JSON.parse((await rachel.use('read_messages')).text).at(-1);
