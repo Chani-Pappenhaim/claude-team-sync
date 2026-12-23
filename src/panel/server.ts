@@ -11,7 +11,7 @@ import { newProject, projectsIn } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { addLabel } from '../core/message.ts';
 import type { ConversationFolder } from './conversations.ts';
-import type { Installer } from './installer.ts';
+import type { Installer } from '../adapters/claude-installer.ts';
 import * as pages from './pages.ts';
 
 const MAX_FORM = 100_000;

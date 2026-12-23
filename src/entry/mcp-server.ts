@@ -2,7 +2,8 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { showToast } from '../adapters/toast.ts';
 import { Watcher } from '../app/watcher.ts';
-import { currentConversation, local, openTeam } from './compose.ts';
+import { keepUpdated } from '../app/updates.ts';
+import { currentConversation, installer, local, openTeam } from './compose.ts';
 import { announcement } from './present.ts';
 import { registerTools } from './tools.ts';
 
@@ -37,9 +38,11 @@ async function watch(): Promise<never> {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'team-sync', version: '0.4.1' });
+  const server = new McpServer({ name: 'team-sync', version: '0.5.0' });
   registerTools(server);
   return server;
 });
 process.stdin.on('close', () => process.exit(0));
 void watch();
+// Without a network the next conversation tries again.
+void keepUpdated(local, () => installer.update()).catch(() => {});

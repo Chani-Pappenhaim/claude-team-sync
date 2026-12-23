@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-9510fbd1.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-b972fab1.mjs";
 import { CONNECT_FIRST, SETUP_FIRST, announcement, describeMessage } from "./present-120aae6b.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
@@ -19659,6 +19659,20 @@ var Watcher = class {
 		local.prune("notified");
 	}
 };
+// src/app/updates.ts
+const EVERY_MS = 216e5;
+const NAME = "updated";
+/** Looks for a newer version a few times a day, once for all the conversations on this computer. */
+async function keepUpdated(local, update, settings = process.env) {
+	if (settings.DISABLE_UPDATES || settings.DISABLE_AUTOUPDATER || settings.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC) return;
+	const isDue = () => Date.now() - (local.read(NAME)?.at ?? 0) >= EVERY_MS;
+	if (!isDue()) return;
+	await local.exclusive("updating", async () => {
+		if (!isDue()) return;
+		local.write(NAME, { at: Date.now() });
+		await update();
+	});
+}
 // src/entry/tools.ts
 async function team() {
 	const opened = await openTeam(currentConversation());
@@ -19852,11 +19866,12 @@ async function watch() {
 serveStdio(() => {
 	const server = new McpServer({
 		name: "team-sync",
-		version: "0.4.1"
+		version: "0.5.0"
 	});
 	registerTools(server);
 	return server;
 });
 process.stdin.on("close", () => process.exit(0));
 watch();
+keepUpdated(local, () => installer.update()).catch(() => {});
 export {};

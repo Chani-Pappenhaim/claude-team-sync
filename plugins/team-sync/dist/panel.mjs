@@ -1,122 +1,11 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
-import { ChatError, RETURN_PORT, UserError, addLabel, array, defaultFolder, escape, folderKey, leaveSlack, linksOf, local, looseObject, newProject, object, openChat, openProject, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, remember, show, site, string, testBrowser } from "./compose-9510fbd1.mjs";
+import { ChatError, RETURN_PORT, UserError, addLabel, escape, folderKey, installer, leaveSlack, linksOf, local, newProject, openChat, openProject, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, remember, show, site, testBrowser } from "./compose-b972fab1.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
-// src/panel/installer.ts
-const PLUGIN = "team-sync@team-tools";
-const installedList = array(looseObject({
-	id: string(),
-	version: string().optional()
-}));
-const manifest = object({ version: string() });
-const runProgram = (program, args) => new Promise((resolve) => {
-	execFile(program, args, {
-		timeout: 9e4,
-		windowsHide: true
-	}, (error, output, problems) => resolve({
-		isDone: !error,
-		output: error ? `${output}\n${problems}`.trim() : output
-	}));
-});
-const newestFirst = (files) => files.map((file) => ({
-	file,
-	time: fs.statSync(file).mtimeMs
-})).sort((a, b) => b.time - a.time).map(({ file }) => file);
-/** Places where the Claude app and the command line version keep their program. */
-function claudePrograms() {
-	const local = process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local");
-	const roaming = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
-	const find = (folder, pattern) => fs.globSync(pattern, { cwd: folder }).map((f) => path.join(folder, f));
-	return [...newestFirst([
-		...find(local, "Claude-Data/*/claude-code/**/claude.exe"),
-		...find(local, "Packages/Claude_*/LocalCache/Roaming/Claude/claude-code/**/claude.exe"),
-		...find(roaming, "Claude/claude-code/**/claude.exe")
-	]), ...find(os.homedir(), ".local/bin/claude.exe")];
-}
-var ClaudeInstaller = class {
-	source;
-	home;
-	programs;
-	run;
-	program = null;
-	/** The source is the folder that holds the marketplace. A lasting copy of it is kept at home. */
-	constructor(source, home, programs = claudePrograms, run = runProgram) {
-		this.source = source;
-		this.home = home;
-		this.programs = programs;
-		this.run = run;
-	}
-	async isInstalled() {
-		return (await this.installed())?.version === this.versionIn(this.source);
-	}
-	async install() {
-		if (path.resolve(this.source) !== path.resolve(this.home)) {
-			fs.rmSync(this.home, {
-				recursive: true,
-				force: true
-			});
-			await fs.promises.cp(this.source, this.home, { recursive: true });
-		}
-		if (await this.installed() !== null) {
-			await this.claude([
-				"plugin",
-				"marketplace",
-				"update",
-				"team-tools"
-			]);
-			await this.claude([
-				"plugin",
-				"update",
-				PLUGIN
-			]);
-		} else await this.claude([
-			"plugin",
-			"install",
-			"team-sync",
-			"--marketplace",
-			this.home
-		]);
-	}
-	async uninstall() {
-		if (await this.installed()) await this.claude([
-			"plugin",
-			"uninstall",
-			PLUGIN
-		]);
-		await this.claude([
-			"plugin",
-			"marketplace",
-			"remove",
-			"team-tools"
-		]);
-	}
-	async installed() {
-		return installedList.safeParse(JSON.parse(await this.claude([
-			"plugin",
-			"list",
-			"--json"
-		]))).data?.find((p) => p.id === PLUGIN) ?? null;
-	}
-	versionIn(folder) {
-		const file = path.join(folder, "plugins", "team-sync", ".claude-plugin", "plugin.json");
-		return manifest.parse(JSON.parse(fs.readFileSync(file, "utf8"))).version;
-	}
-	async claude(args) {
-		this.program ??= this.findProgram();
-		const { isDone, output } = await this.run(await this.program, args);
-		if (!isDone) throw new UserError(`Claude Code could not change the plugin. ${output.slice(-300)}`);
-		return output;
-	}
-	async findProgram() {
-		for (const program of this.programs()) if ((await this.run(program, ["--version"])).isDone) return program;
-		this.program = null;
-		throw new UserError("CLAUDE_MISSING");
-	}
-};
 // src/panel/conversations.ts
 const PART_BYTES = 262144;
 const RECENT_MS = 7776e6;
@@ -498,7 +387,6 @@ var Panel = class {
 // src/entry/panel.ts
 const IDLE_MS = 12e5;
 const RECORD = "panel";
-const installer = new ClaudeInstaller(path.resolve(import.meta.dirname, "..", "..", ".."), path.join(defaultFolder(), "app"));
 const openBrowser = testBrowser ? () => {} : openWindowsBrowser;
 function stop() {
 	local.remove(RECORD);
@@ -552,7 +440,8 @@ if (process.argv.includes("--serve")) await serve();
 else if (process.argv.includes("--uninstall")) await uninstall();
 else {
 	if (process.argv.includes("--restart")) await stopOpenWindow();
-	spawn(process.execPath, [import.meta.filename, "--serve"], {
+	const newest = path.join(await installer.newestPlugin(), "dist", "panel.mjs");
+	spawn(process.execPath, [newest, "--serve"], {
 		detached: true,
 		stdio: "ignore",
 		windowsHide: true

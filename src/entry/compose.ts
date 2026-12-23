@@ -1,4 +1,6 @@
-import { FileStore } from '../adapters/file-store.ts';
+import path from 'node:path';
+import { ClaudeInstaller, REPOSITORY } from '../adapters/claude-installer.ts';
+import { defaultFolder, FileStore } from '../adapters/file-store.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
 import { SlackSession, type Connection } from '../adapters/slack-session.ts';
@@ -16,6 +18,12 @@ const LOCAL_TEST_SITE = /^http:\/\/127\.0\.0\.1:\d+$/;
 const SETTINGS = 'settings';
 
 export const local = new FileStore();
+
+export const installer = new ClaudeInstaller({
+  plugin: path.resolve(import.meta.dirname, '..'),
+  copy: path.join(defaultFolder(), 'app'),
+  repository: process.env.TEAM_SYNC_TEST_SITE ? null : REPOSITORY,
+});
 
 const testSite = LOCAL_TEST_SITE.test(process.env.TEAM_SYNC_TEST_SITE ?? '') ? process.env.TEAM_SYNC_TEST_SITE! : null;
 export const site = testSite ?? SLACK;

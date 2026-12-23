@@ -2,15 +2,12 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { RETURN_PORT } from '../adapters/slack-app.ts';
 import { openWindowsBrowser } from '../adapters/slack-sign-in.ts';
-import { defaultFolder } from '../adapters/file-store.ts';
-import { ClaudeInstaller } from '../panel/installer.ts';
 import { knownConversations } from '../panel/conversations.ts';
 import { Panel } from '../panel/server.ts';
-import { leaveSlack, linksOf, local, openChat, openProject, readSettings, remember, site, testBrowser } from './compose.ts';
+import { installer, leaveSlack, linksOf, local, openChat, openProject, readSettings, remember, site, testBrowser } from './compose.ts';
 
 const IDLE_MS = 20 * 60_000;
 const RECORD = 'panel';
-const installer = new ClaudeInstaller(path.resolve(import.meta.dirname, '..', '..', '..'), path.join(defaultFolder(), 'app'));
 const openBrowser = testBrowser ? () => {} : openWindowsBrowser;
 
 function stop(): never {
@@ -67,5 +64,7 @@ if (process.argv.includes('--serve')) await serve();
 else if (process.argv.includes('--uninstall')) await uninstall();
 else {
   if (process.argv.includes('--restart')) await stopOpenWindow();
-  spawn(process.execPath, [import.meta.filename, '--serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  // The shortcut leads to the version that was installed first, and updates arrive beside it.
+  const newest = path.join(await installer.newestPlugin(), 'dist', 'panel.mjs');
+  spawn(process.execPath, [newest, '--serve'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
