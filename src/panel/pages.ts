@@ -23,7 +23,7 @@ const people = (question: string, list: Person[], type: 'checkbox' | 'radio') =>
 export const startPage = ({ base }: Links, isUpdate: boolean) => page(isUpdate ? 'יש גרסה חדשה' : 'הצטרפות לצוות', `
   <p>${isUpdate ? 'לחיצה אחת מעדכנת את תיאום הצוות בקלוד.' : 'לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack.'}</p>
   ${form(`${base}/join`, `<button class="button">${isUpdate ? 'עדכון' : 'הצטרפות'}</button>`)}
-  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד.</p>`);
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack.</p>`);
 
 /** Moves on to Slack by itself, with a button in case the browser does not. */
 export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
@@ -51,7 +51,15 @@ function connected({ conversations, folders, claudeProjects }: ProjectState): st
 
 const projectName = (label: string) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
 
-export function homePage(links: Links, settings: Settings, projects: ProjectState[], message: string | null): string {
+export interface HomeState {
+  settings: Settings;
+  projects: ProjectState[];
+  message: string | null;
+  /** An earlier version was allowed to read more of Slack than is needed now. */
+  isOverPermitted: boolean;
+}
+
+export function homePage(links: Links, { settings, projects, message, isOverPermitted }: HomeState): string {
   const row = (state: ProjectState) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
     <div class="actions"><a class="quiet" href="${inProject(links, state.project, 'connect')}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
   const list = projects.length > 0
@@ -59,6 +67,7 @@ export function homePage(links: Links, settings: Settings, projects: ProjectStat
     : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
   return page('הפרויקטים המשותפים', `${note(message)}
   <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
+  ${isOverPermitted ? `<div class="note"><p>התוסף כבר לא צריך גישה לשיחות הפרטיות שלך ב-Slack. אישור מחדש מבטל את הגישה הזאת.</p>${form(`${links.base}/reconnect`, '<button class="quiet">אישור מחדש</button>')}</div>` : ''}
   ${list}
   <details class="group"${projects.length === 0 ? ' open' : ''}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
@@ -106,42 +115,40 @@ export interface TeamState {
   opener: string;
 }
 
-/** The members that this person may remove: a lead may remove anyone except herself and whoever opened the project. */
-function removable({ members, user, opener }: TeamState): Member[] {
+/** The members that this person may change: a lead may change anyone except herself and whoever opened the project. */
+function editable({ members, user, opener }: TeamState): Member[] {
   return members.some((m) => m.id === user && m.isLead) ? members.filter((m) => m.id !== user && m.id !== opener) : [];
 }
 
 export function teamPage(links: Links, state: TeamState, message: string | null): string {
-  const { project, members, user, opener } = state;
-  const canRemove = removable(state);
+  const { project, members, user } = state;
   const isLead = members.some((m) => m.id === user && m.isLead);
-  const hidden = (m: Member) => `<input type="hidden" name="person" value="${escape(m.id)}">`;
-  const manage = (m: Member) => {
-    if (!canRemove.includes(m)) return '';
-    const role = user === opener
-      ? form(inProject(links, project, 'role'), `${hidden(m)}<input type="hidden" name="lead" value="${m.isLead ? 'no' : 'yes'}"><button class="quiet">${m.isLead ? 'ביטול ראש צוות' : 'מינוי לראש צוות'}</button>`)
-      : '';
-    return `<details><summary>ניהול</summary><div class="actions">${role}${form(inProject(links, project, 'remove'), `${hidden(m)}<button class="quiet">הסרה מהצוות</button>`)}</div></details>`;
-  };
-  const row = (m: Member) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? 'ראש צוות' : ''}</span></div>${manage(m)}</li>`;
+  const edit = editable(state).length > 0 ? `<a class="quiet" href="${inProject(links, project, 'edit')}">עריכה</a>` : '';
+  const row = (m: Member) => `<li class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? 'ראש צוות' : ''}</span></li>`;
   return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join('')}</ul>
-  <p><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a></p>
-  ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>${canRemove.length > 1 ? `<p class="soft"><a class="quiet" href="${inProject(links, project, 'remove')}">הסרת כמה בנות</a></p>` : ''}` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
+  <div class="actions"><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a>${edit}</div>
+  ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>` : '<p class="soft">רק ראש צוות יכולה לצרף בנות.</p>'}
   <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
+}
+
+/** The same list of the team, opened for changes. */
+export function editPage(links: Links, state: TeamState, message: string | null): string {
+  const { project, members, user, opener } = state;
+  const canChange = editable(state);
+  if (canChange.length === 0) return teamPage(links, state, message);
+  // A form cannot stand inside another one, so every role button points to a form of its own after the list.
+  const roleButton = (m: Member) => (user === opener ? `<button class="quiet" form="role-${escape(m.id)}">${m.isLead ? 'ביטול ראש צוות' : 'מינוי לראש צוות'}<span class="unseen">: ${name(m.name)}</span></button>` : '');
+  const row = (m: Member) => `<div class="row"><label><input type="checkbox" name="person" value="${escape(m.id)}"> <span>${name(m.name)}</span></label>${roleButton(m) || (m.isLead ? '<span>ראש צוות</span>' : '')}</div>`;
+  const fixed = (m: Member) => `<div class="row"><span>${name(m.name)}${m.id === user ? ' (את)' : ''}</span><span>${m.isLead ? 'ראש צוות' : ''}</span></div>`;
+  const roleForm = (m: Member) => `<form method="post" id="role-${escape(m.id)}" action="${escape(inProject(links, project, 'role'))}"><input type="hidden" name="person" value="${escape(m.id)}"><input type="hidden" name="lead" value="${m.isLead ? 'no' : 'yes'}"></form>`;
+  return page(`עריכת הצוות של ${escape(project.name)}`, `${note(message)}${form(inProject(links, project, 'remove'), `<fieldset class="people"><legend>מסמנים את מי להסיר</legend>${
+    members.map((m) => (canChange.includes(m) ? row(m) : fixed(m))).join('')}</fieldset><button class="button">הסרת המסומנות</button>`)}${user === opener ? canChange.map(roleForm).join('') : ''}
+  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
+  <p class="soft"><a class="quiet" href="${inProject(links, project)}">סיום עריכה</a></p>`);
 }
 
 export function addPage(links: Links, project: Project, list: Person[]): string {
   return page('צירוף בנות', `${list.length > 0 ? form(inProject(links, project, 'add'), `${people(`את מי לצרף ל-${name(project.name)}?`, list, 'checkbox')}<button class="button">צירוף</button>`) : '<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>'}
-  <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
-}
-
-export function removePage(links: Links, state: TeamState): string {
-  const { project } = state;
-  const list = removable(state);
-  return page('הסרת בנות', `${list.length > 0
-    ? form(inProject(links, project, 'remove'), `${people(`את מי להסיר מ-${name(project.name)}?`, list, 'checkbox')}<button class="button">הסרה מהצוות</button>`)
-    : '<p>אין בצוות בנות שאפשר להסיר.</p>'}
-  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 

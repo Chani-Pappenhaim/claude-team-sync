@@ -25,7 +25,7 @@ describe('Feature: noticing new messages', () => {
     team.sara.inbox.take('s1');
     await team.rachel.messenger.send('message', ['sara'], 'פרטי');
     await team.rachel.messenger.send('message', ['all'], 'כללי');
-    await team.sara.messenger.sync({ directs: 0 });
+    await team.sara.messenger.sync({ rooms: 0 });
     expect(texts(team.sara.inbox.take('s1'))).toEqual(['כללי']);
     await team.sara.messenger.sync();
     expect(texts(team.sara.inbox.take('s1'))).toEqual(['פרטי']);
@@ -91,16 +91,18 @@ describe('Feature: noticing new messages', () => {
 describe('Feature: staying within the limits of Slack', () => {
   const asked = () => team.slack.callsTo('conversations.history').filter((c) => c.user === 'USARA').map((c) => c.params.channel);
 
-  it('Given several private conversations, When checking one per round, Then all of them get their turn', async () => {
-    const directs = [team.slack.direct('USARA', 'ULEA').id, team.slack.direct('USARA', 'URACHEL').id];
+  it('Given several private channels, When checking one per round, Then all of them get their turn', async () => {
+    await team.lea.messenger.send('message', ['sara'], 'א');
+    await team.rachel.messenger.send('message', ['sara'], 'ב');
+    const rooms = [team.slack.room('USARA', 'ULEA').id, team.slack.room('USARA', 'URACHEL').id];
     for (const wait of [0, 20_000, 40_000]) {
       later(wait);
-      await team.sara.messenger.sync({ olderThanMs: 12_000, directs: 1 });
+      await team.sara.messenger.sync({ olderThanMs: 12_000, rooms: 1 });
       vi.useRealTimers();
     }
     const channel = team.slack.channel.id;
     expect(asked().filter((id) => id === channel)).toHaveLength(3);
-    expect(new Set(asked().filter((id) => id !== channel).slice(0, 2))).toEqual(new Set(directs));
+    expect(new Set(asked().filter((id) => id !== channel).slice(0, 2))).toEqual(new Set(rooms));
   });
 
   it('Given a second window, When it checks right after the first, Then Slack is not asked again', async () => {

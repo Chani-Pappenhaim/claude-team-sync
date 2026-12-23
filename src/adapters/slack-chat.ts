@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import type { ChatEntry, DirectConversation, LocalStore, TeamChat } from '../app/ports.ts';
+import type { ChatEntry, LocalStore, TeamChat } from '../app/ports.ts';
 import type { Channel } from '../core/channel.ts';
 import { ChatError } from '../core/errors.ts';
 import { cleanText, detailsSchema, type Details } from '../core/message.ts';
@@ -122,23 +122,12 @@ export class SlackChat implements TeamChat {
     return found.map(toPerson).filter((p): p is Person => p !== null);
   }
 
-  async addToChannel(id: string, user: string): Promise<void> {
-    await this.call('conversations.invite', { channel: id, users: user });
+  async addToChannel(id: string, people: string[]): Promise<void> {
+    await this.call('conversations.invite', { channel: id, users: people.join(',') });
   }
 
   async removeFromChannel(id: string, user: string): Promise<void> {
     await this.call('conversations.kick', { channel: id, user });
-  }
-
-  async directConversations(): Promise<DirectConversation[]> {
-    const page = z.object({ channels: z.array(z.object({ id: z.string(), user: z.string().optional() })) });
-    const found = await this.pages('users.conversations', { types: 'im,mpim', exclude_archived: 'true' }, page, (p) => p.channels);
-    return found.map((c) => ({ id: c.id, person: c.user ?? null }));
-  }
-
-  async openDirect(people: string[]): Promise<string> {
-    const opened = z.object({ channel: z.object({ id: z.string() }) });
-    return opened.parse(await this.call('conversations.open', { users: people.join(',') })).channel.id;
   }
 
   async history(conversation: string, { since, limit }: { since: string; limit: number }) {

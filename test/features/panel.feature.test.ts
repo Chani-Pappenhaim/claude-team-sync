@@ -13,6 +13,7 @@ let settings: Settings | null;
 let isInstalled = true;
 let installs = 0;
 let stops = 0;
+let leaves = 0;
 let problem: Error | null = null;
 const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
 const conversations = [
@@ -34,6 +35,7 @@ async function open(computer: Computer) {
   installs = 0;
   problem = null;
   stops = 0;
+  leaves = 0;
   links = new ConversationLinks(computer.local, 'T1', (id) => (id.startsWith('p') ? 'chan_1' : null));
   panel = new Panel({
     site: team.site,
@@ -46,7 +48,7 @@ async function open(computer: Computer) {
     links: () => links,
     settings: () => settings,
     remember: async () => (settings = computer.settings),
-    leave: async () => void (settings = null),
+    leave: async () => void (settings = null, leaves += 1),
     stop: () => void (stops += 1),
     chat: () => computer.chat,
     roster: (_, on) => computerOf(team.site, computer.user, on, computer.folder).roster,
@@ -112,6 +114,21 @@ describe('Feature: joining from the window', () => {
     expect(settings).toBeNull();
   });
 
+  it('Given an approval from an earlier version, When she approves again, Then the earlier one ends first and only channels are asked for', async () => {
+    await open(team.rachel);
+    expect(await see()).not.toContain('אישור מחדש');
+    const { permissions: _, ...early } = team.rachel.settings;
+    for (const saved of [early, { ...early, permissions: { asked: ['groups:read', 'im:history'], given: [] } }]) {
+      settings = saved;
+      expect(await see()).toContain('אישור מחדש');
+    }
+    const next = await press('reconnect');
+    expect([leaves, installs]).toEqual([1, 0]);
+    const link = /class="button" href="([^"]+)"/.exec(next)![1]!.replace(/&#(\d+);/g, (_, c: string) => String.fromCharCode(Number(c)));
+    expect(new URL(link).searchParams.get('user_scope')).toBe('chat:write,groups:read,groups:write,groups:history,users:read');
+    expect(await see('reconnect')).toContain('הצטרפות');
+  });
+
   it('Given she leaves, Then the window says so and offers to connect again', async () => {
     await open(team.rachel);
     expect(await press('leave')).toContain('חיבור מחדש');
@@ -142,11 +159,14 @@ describe('Feature: managing the team from the window', () => {
     expect(await press('open', [['name', '  ']])).toContain('צריך לכתוב שם');
   });
 
-  it('Given a newcomer, When she asks to join, Then the chosen person gets a private Slack message', async () => {
+  it('Given a newcomer, When she asks to join, Then the chosen person is asked in a private channel', async () => {
     await open(computerOf(team.site, 'UNOA'));
     expect(await see('ask')).toContain('value="ULEA" required');
     expect(await press('ask', [['name', 'app'], ['person', 'ULEA']])).toContain('הבקשה נשלחה');
-    expect(team.slack.direct('UNOA', 'ULEA').messages[0]!.text).toContain('[app]* אשמח להצטרף');
+    expect(await press('ask', [['name', 'app'], ['person', 'ULEA']])).toContain('הבקשה נשלחה');
+    const { messages, name } = team.slack.room('UNOA', 'ULEA');
+    expect([name, messages.length]).toEqual(['team-request-lea-noa', 2]);
+    expect(messages[0]!.text).toContain('[app]* אשמח להצטרף');
     expect(await see(inProject())).toContain('את לא בצוות של הפרויקט הזה');
   });
 
@@ -165,16 +185,25 @@ describe('Feature: managing the team from the window', () => {
 
   it('Given a team, When the lead marks several members, Then they are removed together', async () => {
     await open(team.lea);
-    expect(await see(inProject())).toContain('הסרת כמה בנות');
-    const list = await see(inProject('remove'));
-    expect(list).toContain('<legend>את מי להסיר מ-<bdi>app</bdi>?</legend>');
+    expect(await see(inProject())).toContain('>עריכה</a>');
+    const list = await see(inProject('edit'));
+    expect(list).toContain('<legend>מסמנים את מי להסיר</legend>');
     for (const id of ['URACHEL', 'USARA']) expect(list).toContain(`type="checkbox" name="person" value="${id}"`);
     expect(list).not.toContain('value="ULEA"');
+    expect(list).toMatch(/form="role-USARA">מינוי לראש צוות[\s\S]*<\/fieldset>[\s\S]*<\/form><form method="post" id="role-URACHEL"/);
     expect(await press(inProject('remove'))).toContain('לא נבחר אף אחד');
     expect(await press(inProject('remove'), [['person', 'URACHEL'], ['person', 'USARA']])).toContain('רחל ושרה כבר לא בצוות.');
     expect(team.slack.channel.members).toEqual(['ULEA']);
-    expect(await see(inProject())).not.toContain('הסרת כמה בנות');
-    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+    expect(await see(inProject())).not.toContain('>עריכה</a>');
+    expect(await see(inProject('edit'))).not.toContain('הסרת המסומנות');
+  });
+
+  it('Given a lead who did not open the project, When she edits, Then she can remove but not change roles', async () => {
+    await team.lea.roster.setLead('רחל', true);
+    await open(team.rachel);
+    const list = await see(inProject('edit'));
+    expect(list).toContain('value="USARA"');
+    expect(list).not.toMatch(/role-|value="ULEA"/);
   });
 
   it('Given Slack refuses one of them, When several are removed, Then the others are removed and she is told', async () => {
@@ -187,8 +216,8 @@ describe('Feature: managing the team from the window', () => {
 
   it('Given a member, When she looks at the team, Then she has no managing buttons, and a direct attempt is refused', async () => {
     await open(team.rachel);
-    expect(await see(inProject())).not.toMatch(/ניהול|הסרת|class="button"/);
-    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+    expect(await see(inProject())).not.toMatch(/עריכה|class="button"/);
+    expect(await see(inProject('edit'))).not.toMatch(/checkbox|class="button"/);
     expect(await press(inProject('remove'), [['person', 'USARA']])).toContain('שרה לא הוסרה');
     expect(team.slack.channel.members).toContain('USARA');
     expect(await press(inProject('add'), [['person', 'UNOA']])).toContain('הפעולה לא הושלמה');

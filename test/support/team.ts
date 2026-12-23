@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '../../src/adapters/file-store.ts';
+import { SCOPES } from '../../src/adapters/slack-app.ts';
 import { SlackChat } from '../../src/adapters/slack-chat.ts';
 import { Inbox } from '../../src/app/inbox.ts';
 import { Messenger } from '../../src/app/messenger.ts';
@@ -16,7 +17,7 @@ export const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'team
 export function computerOf(site: string, user: string, on = project, folder = temporaryFolder()) {
   const local = new FileStore(folder);
   const chat = new SlackChat({ session: { token: async () => user }, local, site });
-  const settings: Settings = { workspace: 'T1', workspaceName: 'הצוות שלנו', user, name: user, windowsNotifications: false };
+  const settings: Settings = { workspace: 'T1', workspaceName: 'הצוות שלנו', user, name: user, windowsNotifications: false, permissions: { asked: SCOPES, given: SCOPES } };
   const context = { chat, local, settings, project: on };
   const roster = new Roster(context);
   const messenger = new Messenger({ ...context, roster });

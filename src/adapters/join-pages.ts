@@ -33,6 +33,9 @@ const STYLE = `
   .rows > li { margin: 0; padding: 14px 0; border-top: 1px solid var(--line); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .actions + .button { margin-top: 16px; }
+  .people .row { flex-wrap: nowrap; min-height: 52px; border-top: 1px solid var(--line); }
+  .people .row label { flex: 1; overflow-wrap: anywhere; }
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
   .people legend { padding: 0; margin-bottom: 8px; }
   .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -63,7 +66,7 @@ export const joinPage = (address: string) => page('הצטרפות לצוות', `
     <li>לוחצים <bdi>Allow</bdi>, וזהו.</li>
   </ul>
   <a class="button" href="${escape(address)}">התחברות ל-Slack</a>
-  <p class="soft">ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
+  <p class="soft">ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
 
 export function welcomePage({ name, workspaceName, projectName, isInChannel }: Welcome): string {
   const project = projectName && `<bdi>${escape(projectName)}</bdi>`;

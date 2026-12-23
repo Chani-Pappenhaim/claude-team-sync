@@ -12,7 +12,7 @@ interface Thread {
 }
 
 interface Saved {
-  /** The participants of a private conversation, or null for the project's channel. */
+  /** The people in a private channel for some of the team, or null for the project's channel. */
   people: string[] | null;
   fetchedAt: number;
   entries: ChatEntry[];
@@ -52,7 +52,7 @@ export class Conversations {
     return found.sort((a, b) => (a.entry.ts < b.entry.ts ? -1 : 1));
   }
 
-  /** Brings what is new, changed or deleted. Personal talk in a private conversation is never saved. */
+  /** Brings what is new, changed or deleted. */
   async update(conversation: string, people: string[] | null): Promise<void> {
     const { chat, local } = this.context;
     const saved = this.saved(conversation) ?? { people, fetchedAt: 0, entries: [], threads: {} };
@@ -62,7 +62,7 @@ export class Conversations {
     const { entries, hasMore } = await chat.history(conversation, { since, limit: saved.entries.length > 0 ? LIMIT : FIRST_LIMIT });
     const oldest = entries.reduce((min, e) => (e.ts < min ? e.ts : min), hasMore ? '9' : since);
     const earlier = hasMore ? saved.entries.filter((e) => e.ts < oldest && e.ts > since) : [];
-    const kept = [...earlier, ...entries.filter((e) => people === null || this.isOurs(e))];
+    const kept = [...earlier, ...entries];
     const threads = await this.bringThreads(conversation, kept, saved.threads);
     local.write(this.file(conversation), { people, fetchedAt: Date.now(), entries: kept, threads } satisfies Saved);
     local.prune(this.folder);
@@ -100,10 +100,6 @@ export class Conversations {
       threads[ts] = { state: thread!, answers: await this.context.chat.thread(conversation, ts) };
     }
     return threads;
-  }
-
-  private isOurs(entry: ChatEntry): boolean {
-    return entry.details?.project === this.context.project.id;
   }
 
   private saved(conversation: string): Saved | null {

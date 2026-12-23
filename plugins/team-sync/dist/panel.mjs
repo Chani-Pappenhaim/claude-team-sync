@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { ChatError, RETURN_PORT, UserError, addLabel, claudeProjectIn, escape, folderKey, installer, leaveSlack, linksOf, local, newProject, openChat, openProject, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, recordsFolder, remember, show, site, testBrowser } from "./compose-ec8f5f1e.mjs";
+import { ChatError, RETURN_PORT, SCOPES, UserError, addLabel, claudeProjectIn, escape, folderKey, installer, leaveSlack, linksOf, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, recordsFolder, remember, show, site, testBrowser } from "./compose-dae31ad5.mjs";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -118,7 +118,7 @@ const people = (question, list, type) => `<fieldset class="people"><legend>${que
 const startPage = ({ base }, isUpdate) => page(isUpdate ? "יש גרסה חדשה" : "הצטרפות לצוות", `
   <p>${isUpdate ? "לחיצה אחת מעדכנת את תיאום הצוות בקלוד." : "לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack."}</p>
   ${form(`${base}/join`, `<button class="button">${isUpdate ? "עדכון" : "הצטרפות"}</button>`)}
-  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד.</p>`);
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack.</p>`);
 /** Moves on to Slack by itself, with a button in case the browser does not. */
 const toSlackPage = (address) => page("עוברים ל-Slack", `
   <p>עוד רגע ייפתח דף האישור של Slack. לוחצים שם <bdi>Allow</bdi> וחוזרים לכאן לבד.</p>
@@ -134,12 +134,13 @@ function connected({ conversations, folders, claudeProjects }) {
 	return `מחוברים אצלך: ${parts.length > 0 ? `${parts.join(", ")} ו${/^\d/.test(last) ? "-" : ""}` : ""}${last}`;
 }
 const projectName = (label) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
-function homePage(links, settings, projects, message) {
+function homePage(links, { settings, projects, message, isOverPermitted }) {
 	const row = (state) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
     <div class="actions"><a class="quiet" href="${inProject(links, state.project, "connect")}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
 	const list = projects.length > 0 ? `<ul class="rows">${projects.map(row).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
 	return page("הפרויקטים המשותפים", `${note(message)}
   <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
+  ${isOverPermitted ? `<div class="note"><p>התוסף כבר לא צריך גישה לשיחות הפרטיות שלך ב-Slack. אישור מחדש מבטל את הגישה הזאת.</p>${form(`${links.base}/reconnect`, "<button class=\"quiet\">אישור מחדש</button>")}</div>` : ""}
   ${list}
   <details class="group"${projects.length === 0 ? " open" : ""}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
@@ -169,40 +170,48 @@ function connectPage(links, project, groups, chosen, message) {
   ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות, התיקיות והפרויקטים נשארים רק במחשב שלך.</p>
   <p class="soft">פרויקט של קלוד (Projects) מופיע כאן אחרי ששיחה אחת שלו רצה במחשב הזה. שיחות שרצות בענן אי אפשר לחבר.</p>${back(links)}`);
 }
-/** The members that this person may remove: a lead may remove anyone except herself and whoever opened the project. */
-function removable({ members, user, opener }) {
+/** The members that this person may change: a lead may change anyone except herself and whoever opened the project. */
+function editable({ members, user, opener }) {
 	return members.some((m) => m.id === user && m.isLead) ? members.filter((m) => m.id !== user && m.id !== opener) : [];
 }
 function teamPage(links, state, message) {
-	const { project, members, user, opener } = state;
-	const canRemove = removable(state);
+	const { project, members, user } = state;
 	const isLead = members.some((m) => m.id === user && m.isLead);
-	const hidden = (m) => `<input type="hidden" name="person" value="${escape(m.id)}">`;
-	const manage = (m) => {
-		if (!canRemove.includes(m)) return "";
-		return `<details><summary>ניהול</summary><div class="actions">${user === opener ? form(inProject(links, project, "role"), `${hidden(m)}<input type="hidden" name="lead" value="${m.isLead ? "no" : "yes"}"><button class="quiet">${m.isLead ? "ביטול ראש צוות" : "מינוי לראש צוות"}</button>`) : ""}${form(inProject(links, project, "remove"), `${hidden(m)}<button class="quiet">הסרה מהצוות</button>`)}</div></details>`;
-	};
-	const row = (m) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? "ראש צוות" : ""}</span></div>${manage(m)}</li>`;
+	const edit = editable(state).length > 0 ? `<a class="quiet" href="${inProject(links, project, "edit")}">עריכה</a>` : "";
+	const row = (m) => `<li class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? "ראש צוות" : ""}</span></li>`;
 	return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join("")}</ul>
-  <p><a class="quiet" href="${inProject(links, project, "connect")}">חיבור השיחות שלי</a></p>
-  ${isLead ? `<a class="button" href="${inProject(links, project, "add")}">צירוף בנות</a>${canRemove.length > 1 ? `<p class="soft"><a class="quiet" href="${inProject(links, project, "remove")}">הסרת כמה בנות</a></p>` : ""}` : "<p>רק ראש צוות יכולה לצרף בנות.</p>"}
+  <div class="actions"><a class="quiet" href="${inProject(links, project, "connect")}">חיבור השיחות שלי</a>${edit}</div>
+  ${isLead ? `<a class="button" href="${inProject(links, project, "add")}">צירוף בנות</a>` : "<p class=\"soft\">רק ראש צוות יכולה לצרף בנות.</p>"}
   <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
+}
+/** The same list of the team, opened for changes. */
+function editPage(links, state, message) {
+	const { project, members, user, opener } = state;
+	const canChange = editable(state);
+	if (canChange.length === 0) return teamPage(links, state, message);
+	const roleButton = (m) => user === opener ? `<button class="quiet" form="role-${escape(m.id)}">${m.isLead ? "ביטול ראש צוות" : "מינוי לראש צוות"}<span class="unseen">: ${name(m.name)}</span></button>` : "";
+	const row = (m) => `<div class="row"><label><input type="checkbox" name="person" value="${escape(m.id)}"> <span>${name(m.name)}</span></label>${roleButton(m) || (m.isLead ? "<span>ראש צוות</span>" : "")}</div>`;
+	const fixed = (m) => `<div class="row"><span>${name(m.name)}${m.id === user ? " (את)" : ""}</span><span>${m.isLead ? "ראש צוות" : ""}</span></div>`;
+	const roleForm = (m) => `<form method="post" id="role-${escape(m.id)}" action="${escape(inProject(links, project, "role"))}"><input type="hidden" name="person" value="${escape(m.id)}"><input type="hidden" name="lead" value="${m.isLead ? "no" : "yes"}"></form>`;
+	return page(`עריכת הצוות של ${escape(project.name)}`, `${note(message)}${form(inProject(links, project, "remove"), `<fieldset class="people"><legend>מסמנים את מי להסיר</legend>${members.map((m) => canChange.includes(m) ? row(m) : fixed(m)).join("")}</fieldset><button class="button">הסרת המסומנות</button>`)}${user === opener ? canChange.map(roleForm).join("") : ""}
+  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
+  <p class="soft"><a class="quiet" href="${inProject(links, project)}">סיום עריכה</a></p>`);
 }
 function addPage(links, project, list) {
 	return page("צירוף בנות", `${list.length > 0 ? form(inProject(links, project, "add"), `${people(`את מי לצרף ל-${name(project.name)}?`, list, "checkbox")}<button class="button">צירוף</button>`) : "<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>"}
-  <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
-}
-function removePage(links, state) {
-	const { project } = state;
-	const list = removable(state);
-	return page("הסרת בנות", `${list.length > 0 ? form(inProject(links, project, "remove"), `${people(`את מי להסיר מ-${name(project.name)}?`, list, "checkbox")}<button class="button">הסרה מהצוות</button>`) : "<p>אין בצוות בנות שאפשר להסיר.</p>"}
-  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 const byePage = ({ base }) => page("התנתקת", `<p>החיבור ל-Slack נמחק מהמחשב הזה.</p>${form(`${base}/join`, "<button class=\"quiet\">חיבור מחדש</button>")}`);
 const errorPage = ({ base }, text) => page("משהו לא הסתדר", `<p class="note">${escape(text)}</p><a class="button" href="${base}/">ניסיון נוסף</a>`);
 // src/panel/server.ts
 const MAX_FORM = 1e5;
+/** A private channel between a person who asks to join and the lead. It belongs to no project, so it is never read. */
+const REQUESTS = {
+	mark: "team-sync request",
+	name: "team-request"
+};
+/** Whether she approved more than is needed now, with an earlier version. */
+const isOverPermitted = ({ permissions }) => !permissions || permissions.asked.some((scope) => !SCOPES.includes(scope));
 /** Explains a problem in the language of the window. */
 function explain(error) {
 	if (error instanceof ChatError) return {
@@ -281,13 +290,18 @@ var Panel = class {
 		return new URLSearchParams(await text(request));
 	}
 	async view(action, id, part) {
-		if (action === "join" || action === "leave") return { goTo: "" };
+		if (action === "join" || action === "leave" || action === "reconnect") return { goTo: "" };
 		const settings = this.parts.settings();
 		this.isReady ||= await this.parts.installer.isInstalled();
 		if (!settings || !this.isReady) return { html: startPage(this.links, settings !== null) };
 		const message = this.message;
 		this.message = null;
-		if (action === "") return { html: homePage(this.links, settings, await this.projectStates(settings), message) };
+		if (action === "") return { html: homePage(this.links, {
+			settings,
+			projects: await this.projectStates(settings),
+			message,
+			isOverPermitted: isOverPermitted(settings)
+		}) };
 		if (action === "ask") return { html: askPage(this.links, await this.others(settings, [])) };
 		if (action !== "project") return {};
 		const project = await this.project(id);
@@ -301,7 +315,7 @@ var Panel = class {
 			user: settings.user,
 			opener: roster.opener()
 		};
-		return { html: part === "remove" ? removePage(this.links, state) : teamPage(this.links, state, message) };
+		return { html: part === "edit" ? editPage(this.links, state, message) : teamPage(this.links, state, message) };
 	}
 	async act(action, id, part, form) {
 		if (action === "join") return this.join();
@@ -315,9 +329,13 @@ var Panel = class {
 		}
 		const settings = this.parts.settings();
 		if (!settings) return {};
+		if (action === "reconnect") {
+			await this.parts.leave();
+			return this.join();
+		}
 		if (action === "open") return this.open(settings, form.get("name") ?? "");
 		if (action === "ask") {
-			await this.ask(form.get("person") ?? "", newProject(form.get("name") ?? "").name);
+			await this.ask(settings, form.get("person") ?? "", newProject(form.get("name") ?? "").name);
 			return {
 				goTo: "",
 				message: "הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן."
@@ -348,13 +366,13 @@ var Panel = class {
 					message: form.has("person") ? "הצירוף הושלם." : "לא נבחר אף אחד."
 				};
 			case "remove": return {
-				goTo: team,
+				goTo: `${team}/edit`,
 				message: await this.dismiss(roster, form.getAll("person"))
 			};
 			case "role":
 				await roster.setLead(person, form.get("lead") === "yes");
 				return {
-					goTo: team,
+					goTo: `${team}/edit`,
 					message: "התפקיד עודכן."
 				};
 			default: return {};
@@ -402,10 +420,10 @@ var Panel = class {
 			message: "הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו."
 		};
 	}
-	async ask(person, projectName) {
+	async ask({ user }, person, projectName) {
 		const chat = this.parts.chat();
 		const text = addLabel("אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון \"הצוות שלי\".", "message", projectName);
-		await chat.post(await chat.openDirect([person]), {
+		await chat.post((await openRoom(chat, REQUESTS, user, [person])).id, {
 			text,
 			details: {
 				v: 1,
