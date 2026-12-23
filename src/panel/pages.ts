@@ -23,7 +23,7 @@ const people = (question: string, list: Person[], type: 'checkbox' | 'radio') =>
 export const startPage = ({ base }: Links, isUpdate: boolean) => page(isUpdate ? 'יש גרסה חדשה' : 'הצטרפות לצוות', `
   <p>${isUpdate ? 'לחיצה אחת מעדכנת את תיאום הצוות בקלוד.' : 'לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack.'}</p>
   ${form(`${base}/join`, `<button class="button">${isUpdate ? 'עדכון' : 'הצטרפות'}</button>`)}
-  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד.</p>`);
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack.</p>`);
 
 /** Moves on to Slack by itself, with a button in case the browser does not. */
 export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
@@ -51,7 +51,15 @@ function connected({ conversations, folders, claudeProjects }: ProjectState): st
 
 const projectName = (label: string) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
 
-export function homePage(links: Links, settings: Settings, projects: ProjectState[], message: string | null): string {
+export interface HomeState {
+  settings: Settings;
+  projects: ProjectState[];
+  message: string | null;
+  /** An earlier version was allowed to read more of Slack than is needed now. */
+  isOverPermitted: boolean;
+}
+
+export function homePage(links: Links, { settings, projects, message, isOverPermitted }: HomeState): string {
   const row = (state: ProjectState) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
     <div class="actions"><a class="quiet" href="${inProject(links, state.project, 'connect')}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
   const list = projects.length > 0
@@ -59,6 +67,7 @@ export function homePage(links: Links, settings: Settings, projects: ProjectStat
     : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
   return page('הפרויקטים המשותפים', `${note(message)}
   <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
+  ${isOverPermitted ? `<div class="note"><p>התוסף כבר לא צריך גישה לשיחות הפרטיות שלך ב-Slack. אישור מחדש מבטל את הגישה הזאת.</p>${form(`${links.base}/reconnect`, '<button class="quiet">אישור מחדש</button>')}</div>` : ''}
   ${list}
   <details class="group"${projects.length === 0 ? ' open' : ''}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>

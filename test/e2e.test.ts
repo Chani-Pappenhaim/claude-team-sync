@@ -92,7 +92,7 @@ describe('Feature: the bundled plugin', () => {
     expect(await lea.use('send_message', { to: ['רחל'], text: 'אפשר למזג?', kind: 'question' })).toMatchObject({ failed: false });
     const draft = { to: ['רחל'], text: 'לא אושר' };
     expect(await lea.use('send_message', draft, false)).toMatchObject({ failed: true, text: expect.stringContaining('Nothing was sent') });
-    expect(await lea.approval('send_message', draft)).toMatchObject({ permissionDecision: 'ask', permissionDecisionReason: 'לשלוח ל-Slack? פרויקט app\nאל: רחל (הודעה פרטית)\nסוג: הודעה\nנוסח: לא אושר' });
+    expect(await lea.approval('send_message', draft)).toMatchObject({ permissionDecision: 'ask', permissionDecisionReason: 'לשלוח ל-Slack? פרויקט app\nאל: רחל (ערוץ פרטי, רק לכן)\nסוג: הודעה\nנוסח: לא אושר' });
     expect(await lea.approval('send_message', { to: ['אין כזאת'], text: 'x' })).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('No teammate') });
     expect(await lea.approval('unknown', {})).toMatchObject({ permissionDecision: 'deny' });
     expect((await rachel.use('read_messages')).text).not.toContain('לא אושר');

@@ -27,7 +27,7 @@ export class FakeSlack {
   pageSize = 200;
   tokenSeconds = 43_200;
   private refreshKeys = new Map<string, string>();
-  private codes = new Map<string, { user: string; challenge: string; redirect: string }>();
+  private codes = new Map<string, { user: string; challenge: string; redirect: string; scope: string }>();
   private count = 0;
   private address = '';
   private server = http.createServer((req, res) => void this.handle(req, res));
@@ -68,6 +68,12 @@ export class FakeSlack {
     return found ?? this.addConversation(members.length > 2 ? 'mpim' : 'im', '', members[0]!, sorted);
   }
 
+  /** The private channel that the plugin opened for exactly these people. */
+  room(...members: string[]): Conversation {
+    const isRoom = (c: Conversation) => /^team-sync (private|request)/.test(c.purpose.value);
+    return this.conversations.find((c) => isRoom(c) && [...c.members].sort().join() === [...members].sort().join())!;
+  }
+
   addConversation(type: Conversation['type'], name: string, creator: string, members: string[]): Conversation {
     const conversation = { id: `${type === 'im' ? 'D' : 'G'}${++this.count}`, type, name, creator, created: ++this.count, members, purpose: { value: '', creator: '' }, messages: [] };
     this.conversations.push(conversation);
@@ -102,7 +108,7 @@ export class FakeSlack {
   private authorize(query: URLSearchParams, res: http.ServerResponse) {
     const code = `code-${++this.count}`;
     const redirect = query.get('redirect_uri')!;
-    this.codes.set(code, { user: query.get('test_user')!, challenge: query.get('code_challenge')!, redirect });
+    this.codes.set(code, { user: query.get('test_user')!, challenge: query.get('code_challenge')!, redirect, scope: query.get('user_scope')! });
     res.writeHead(302, { location: `${redirect}?${new URLSearchParams({ code, state: query.get('state')! })}` }).end();
   }
 
@@ -115,13 +121,16 @@ export class FakeSlack {
 
   private answer(method: string, p: Params, user: string, token: string): object {
     const person = (id: string) => this.users.find((u) => u.id === id) ?? this.refuse('user_not_found');
-    const mine = (id = p.channel) => this.conversations.find((c) => c.id === id && c.members.includes(user)) ?? this.refuse('channel_not_found');
+    const mine = (id = p.channel) => {
+      const found = this.conversations.find((c) => c.id === id && c.members.includes(user)) ?? this.refuse('channel_not_found');
+      return found.type === 'private_channel' ? found : this.refuse('missing_scope');
+    };
     const page = <T>(items: T[]) => {
       const start = Number(p.cursor ?? 0);
       const end = start + Math.min(Number(p.limit), this.pageSize);
       return { items: items.slice(start, end), response_metadata: { next_cursor: end < items.length ? String(end) : '' } };
     };
-    const info = (c: Conversation) => ({ id: c.id, creator: c.creator, created: c.created, purpose: c.purpose, ...(c.type === 'im' && { user: c.members.find((m) => m !== user) ?? user }) });
+    const info = (c: Conversation) => ({ id: c.id, creator: c.creator, created: c.created, purpose: c.purpose });
     const withThread = (c: Conversation, m: FakeMessage) => {
       const answers = c.messages.filter((a) => a.thread_ts === m.ts && a.ts !== m.ts);
       return { ...m, ...(answers.length > 0 && { thread_ts: m.ts, reply_count: answers.length, latest_reply: answers.at(-1)!.ts }), ...(p.include_all_metadata !== 'true' && { metadata: undefined }) };
@@ -138,7 +147,7 @@ export class FakeSlack {
         this.codes.delete(p.code!);
         const challenge = createHash('sha256').update(p.code_verifier!).digest('base64url');
         if (challenge !== code.challenge || p.redirect_uri !== code.redirect) this.refuse('invalid_code');
-        return { authed_user: this.issueTokens(code.user) };
+        return { authed_user: { ...this.issueTokens(code.user), scope: code.scope } };
       }
       case 'auth.test': return { user_id: user, team_id: 'T1', team: 'הצוות שלנו' };
       case 'auth.revoke': return { revoked: this.tokens.delete(token) };
@@ -148,6 +157,7 @@ export class FakeSlack {
         return { members: items, ...rest };
       }
       case 'users.conversations': {
+        if (p.types !== 'private_channel') this.refuse('missing_scope');
         const { items, ...rest } = page(this.conversations.filter((c) => p.types!.split(',').includes(c.type) && c.members.includes(user)));
         return { channels: items.map(info), ...rest };
       }
@@ -161,13 +171,12 @@ export class FakeSlack {
         const { items, ...rest } = page(mine().members);
         return { members: items, ...rest };
       }
-      case 'conversations.invite': mine().members.push(person(p.users!).id); return {};
+      case 'conversations.invite': mine().members.push(...p.users!.split(',').map((id) => person(id).id)); return {};
       case 'conversations.kick': {
         const c = mine();
         c.members = c.members.filter((m) => m !== p.user);
         return {};
       }
-      case 'conversations.open': return { channel: { id: this.direct(user, ...p.users!.split(',')).id } };
       case 'conversations.history': {
         const c = mine();
         const visible = c.messages.filter((m) => m.ts > p.oldest! && (!m.thread_ts || m.subtype === 'thread_broadcast')).reverse();

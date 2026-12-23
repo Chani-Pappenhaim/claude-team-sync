@@ -21,7 +21,7 @@ describe('Feature: approving before sending', () => {
   it('Given an answer, When it is shown, Then it names those who saw the question', async () => {
     await team.lea.messenger.send('question', ['רחל', 'שרה'], 'פרטי?');
     const [question] = await received(team.rachel);
-    expect(await approvalsOf(team.rachel).show({ kind: 'answer', to: [], text: 'כן', replyTo: question!.id })).toContain('אל: לאה, שרה (הודעה פרטית)');
+    expect(await approvalsOf(team.rachel).show({ kind: 'answer', to: [], text: 'כן', replyTo: question!.id })).toContain('אל: לאה, שרה (ערוץ פרטי, רק לכן)');
     const open = await team.lea.messenger.send('question', ['all'], 'לכולן?');
     await received(team.rachel);
     expect(await approvalsOf(team.rachel).show({ kind: 'answer', to: [], text: 'כן', replyTo: open.id })).toContain('אל: כל הצוות');
