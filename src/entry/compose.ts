@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { ClaudeInstaller, REPOSITORY } from '../adapters/claude-installer.ts';
+import { claudeProjectOf } from '../adapters/claude-records.ts';
 import { defaultFolder, FileStore } from '../adapters/file-store.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
@@ -58,7 +59,7 @@ export function currentConversation(): Conversation {
   return { id: noted && noted.at > startedAt ? noted.id : (process.env.CLAUDE_CODE_SESSION_ID ?? null), folder: folder() };
 }
 
-export const linksOf = ({ workspace }: Settings) => new ConversationLinks(local, workspace);
+export const linksOf = ({ workspace }: Settings) => new ConversationLinks(local, workspace, claudeProjectOf);
 
 export const openChat = (timeoutMs?: number) => new SlackChat({ session, local, site, ...(timeoutMs && { timeoutMs }) });
 
