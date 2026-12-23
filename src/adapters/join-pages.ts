@@ -7,7 +7,7 @@ export interface Welcome {
   isInChannel: boolean;
 }
 
-const escape = (text: string) =>
+export const escape = (text: string) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 const STYLE = `
@@ -24,11 +24,27 @@ const STYLE = `
   .button { display: block; padding: 13px 20px; border-radius: 10px; background: var(--main); color: var(--on-main); font-weight: 600; text-align: center; text-decoration: none; }
   .button:hover { filter: brightness(1.08); }
   .button:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+  button.button { width: 100%; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+  .quiet { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 15px; cursor: pointer; text-decoration: none; display: inline-block; }
+  .quiet:hover { border-color: var(--text); }
+  .quiet:focus-visible, summary:focus-visible, input:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+  h2 { margin: 24px 0 8px; font-size: 18px; }
+  .rows { list-style: none; margin: 0 0 16px; padding: 0; }
+  .rows > li { margin: 0; padding: 14px 0; border-top: 1px solid var(--line); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
+  .people label { display: flex; gap: 10px; align-items: center; padding: 9px 4px; cursor: pointer; }
+  .people input { width: 18px; height: 18px; accent-color: var(--main); }
+  .note { padding: 12px 16px; border: 1px solid var(--main); border-radius: 10px; margin: 0 0 16px; }
+  form { margin: 0; }
+  summary { cursor: pointer; }
+  details { margin-top: 8px; }
   .say { display: block; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); }`;
 
-const page = (title: string, content: string, heading = title) => `<!doctype html>
+export const page = (title: string, content: string, heading = title, head = '') => `<!doctype html>
 <html lang="he" dir="rtl">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>${STYLE}</style></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>${STYLE}</style>${head}</head>
 <body><main><h1>${heading}</h1>${content}</main></body>
 </html>`;
 

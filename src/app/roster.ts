@@ -35,6 +35,11 @@ export class Roster {
     return this.snapshot()?.members ?? [];
   }
 
+  /** The person who opened the project's channel, as last seen. */
+  opener(): string {
+    return this.snapshot()?.channel.creator ?? '';
+  }
+
   async members(): Promise<Member[]> {
     const snapshot = this.snapshot();
     return snapshot && Date.now() - snapshot.fetchedAt < FRESH_MS ? snapshot.members : this.refresh();

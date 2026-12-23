@@ -1,0 +1,203 @@
+import { randomBytes } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { text } from 'node:stream/consumers';
+import { RETURN_PATH } from '../adapters/slack-app.ts';
+import type { Connection } from '../adapters/slack-session.ts';
+import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
+import type { Project, Settings, TeamChat } from '../app/ports.ts';
+import type { Roster } from '../app/roster.ts';
+import { channelOf } from '../core/channel.ts';
+import { ChatError, UserError } from '../core/errors.ts';
+import { addLabel } from '../core/message.ts';
+import type { Installer } from './installer.ts';
+import * as pages from './pages.ts';
+
+const MAX_FORM = 100_000;
+
+export interface PanelParts {
+  site: string;
+  installer: Installer;
+  projects: () => Promise<Project[]>;
+  settings: () => Settings | null;
+  remember: (connection: Connection) => Promise<Settings>;
+  leave: () => Promise<unknown>;
+  chat: () => TeamChat;
+  roster: (settings: Settings, project: Project) => Roster;
+}
+
+/** What the person did, and where to go next. */
+interface Step {
+  html?: string;
+  goTo?: string;
+  message?: string;
+}
+
+/** Explains a problem in the language of the window. */
+function explain(error: unknown): string {
+  if (error instanceof ChatError) {
+    const known: Record<string, string> = {
+      ratelimited: 'Slack ביקש להאט. נסי שוב בעוד דקה.',
+      restricted_action: 'ההגדרות של סביבת העבודה ב-Slack לא מאפשרות לך לעשות את זה. אפשר לפנות למנהלת שלה.',
+      missing_scope: 'לאפליקציה ב-Slack חסרה הרשאה.',
+      cant_kick_from_channel: 'Slack לא מאפשר להסיר אותה מהערוץ.',
+      is_archived: 'הערוץ של הצוות נסגר ב-Slack.',
+    };
+    return known[error.code] ?? `Slack לא אישר את הפעולה (${error.code}).`;
+  }
+  if (error instanceof UserError && error.message === 'CLAUDE_MISSING') return 'לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.';
+  if (error instanceof UserError && error.message.startsWith('Slack could not be reached')) return 'אין כרגע גישה ל-Slack. בדקי את החיבור לאינטרנט או את הסינון.';
+  return `הפעולה לא הושלמה. פרטים לתמיכה: ${error instanceof Error ? error.message : 'לא ידוע'}`;
+}
+
+/** The team's window: installing, connecting and managing the team with buttons only. */
+export class Panel {
+  private readonly parts: PanelParts;
+  private readonly key = randomBytes(24).toString('base64url');
+  private readonly server: Server;
+  private port = 0;
+  private signIn: SignInRequest | null = null;
+  private message: string | null = null;
+  private isReady = false;
+  lastUsed = Date.now();
+
+  constructor(parts: PanelParts) {
+    this.parts = parts;
+    this.server = createServer((request, response) => void this.answer(request, response));
+  }
+
+  /** Starts listening and returns the private address of the window. */
+  listen(port: number): Promise<string> {
+    this.port = port;
+    return new Promise((resolve, reject) => {
+      this.server.once('error', reject);
+      this.server.listen(port, 'localhost', () => resolve(`http://localhost:${port}/${this.key}/`));
+    });
+  }
+
+  close(): void {
+    this.server.close();
+    this.server.closeAllConnections();
+  }
+
+  private get links(): pages.Links {
+    return { base: `/${this.key}` };
+  }
+
+  private async answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    this.lastUsed = Date.now();
+    const origin = `http://localhost:${this.port}`;
+    const url = new URL(request.url ?? '/', origin);
+    const isReturn = url.pathname === RETURN_PATH && this.signIn !== null && url.searchParams.get('state') === this.signIn.state;
+    const isOurs = request.headers.host === `localhost:${this.port}` && (isReturn || url.pathname.startsWith(`/${this.key}/`));
+    // Other sites open in the same browser must not be able to press buttons here.
+    if (!isOurs || (request.method === 'POST' && request.headers.origin !== undefined && request.headers.origin !== origin)) {
+      return void response.writeHead(404).end();
+    }
+    let step: Step;
+    try {
+      if (isReturn) step = await this.returnFromSlack(url.searchParams.get('code'));
+      else {
+        const [action = '', id = '', part = ''] = url.pathname.slice(this.key.length + 2).split('/').map(decodeURIComponent);
+        step = request.method === 'POST' ? await this.act(action, id, part, await this.readForm(request)) : await this.view(action, id, part);
+      }
+    } catch (error) {
+      step = { html: pages.errorPage(this.links, explain(error)) };
+    }
+    if (step.message) this.message = step.message;
+    if (step.goTo !== undefined) response.writeHead(303, { location: `${this.links.base}/${step.goTo}`, 'referrer-policy': 'no-referrer' }).end();
+    else if (step.html) show(response, step.html);
+    else response.writeHead(404).end();
+  }
+
+  private async readForm(request: IncomingMessage): Promise<URLSearchParams> {
+    if (Number(request.headers['content-length'] ?? 0) > MAX_FORM) throw new UserError('The form is too large.');
+    return new URLSearchParams(await text(request));
+  }
+
+  private async view(action: string, id: string, part: string): Promise<Step> {
+    const settings = this.parts.settings();
+    this.isReady ||= await this.parts.installer.isInstalled();
+    if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };
+    const message = this.message;
+    this.message = null;
+    if (action === '') return { html: pages.homePage(this.links, settings, await this.projectStates(), message) };
+    if (action !== 'project') return {};
+    const project = await this.project(id);
+    if (part === 'ask') return { html: pages.askPage(this.links, project, await this.others(settings, [])) };
+    const roster = this.parts.roster(settings, project);
+    const members = await roster.refresh();
+    if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
+    return { html: pages.teamPage(this.links, { project, members, user: settings.user, opener: roster.opener() }, message) };
+  }
+
+  private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
+    if (action === 'join') return this.join();
+    if (action === 'leave') {
+      await this.parts.leave();
+      return { html: pages.byePage(this.links) };
+    }
+    const settings = this.parts.settings();
+    if (action !== 'project' || !settings) return {};
+    const project = await this.project(id);
+    const roster = this.parts.roster(settings, project);
+    const team = `project/${encodeURIComponent(id)}`;
+    const person = form.get('person') ?? '';
+    switch (part) {
+      case 'open':
+        await roster.open();
+        return { goTo: team, message: 'הצוות נפתח ואת ראש הצוות. עכשיו אפשר לצרף בנות.' };
+      case 'ask':
+        await this.ask(project, person);
+        return { goTo: '', message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן עם הצוות.' };
+      case 'add': {
+        for (const chosen of form.getAll('person')) await roster.invite(chosen);
+        return { goTo: team, message: form.has('person') ? 'הצירוף הושלם.' : 'לא נבחר אף אחד.' };
+      }
+      case 'remove':
+        return { goTo: team, message: `${(await roster.dismiss(person)).name} כבר לא בצוות.` };
+      case 'role':
+        await roster.setLead(person, form.get('lead') === 'yes');
+        return { goTo: team, message: 'התפקיד עודכן.' };
+      default:
+        return {};
+    }
+  }
+
+  private async join(): Promise<Step> {
+    if (!(await this.parts.installer.isInstalled())) await this.parts.installer.install();
+    this.isReady = true;
+    if (this.parts.settings()) return { goTo: '', message: 'העדכון הושלם. הוא יפעל בשיחות חדשות בקלוד.' };
+    this.signIn = prepareSignIn(this.parts.site, this.port);
+    return { html: pages.toSlackPage(this.signIn.address) };
+  }
+
+  private async returnFromSlack(code: string | null): Promise<Step> {
+    const { exchange } = this.signIn!;
+    this.signIn = null;
+    if (!code) return { html: pages.errorPage(this.links, 'החיבור לא אושר ב-Slack, ולכן לא נשמר שום דבר.') };
+    await this.parts.remember(await exchange(code));
+    return { goTo: '', message: 'ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות.' };
+  }
+
+  private async ask(project: Project, person: string): Promise<void> {
+    const chat = this.parts.chat();
+    const text = addLabel('אשמח להצטרף לצוות של הפרויקט. אפשר לצרף אותי בחלון "הצוות שלי".', 'message', project.name);
+    await chat.post(await chat.openDirect([person]), { text, details: { v: 1, kind: 'message', project: project.id } });
+  }
+
+  private async project(id: string): Promise<Project> {
+    const found = (await this.parts.projects()).find((p) => p.id === id);
+    if (!found) throw new UserError('This project is not open in Claude Code on this computer.');
+    return found;
+  }
+
+  private async projectStates(): Promise<pages.ProjectState[]> {
+    const [projects, channels] = await Promise.all([this.parts.projects(), this.parts.chat().myChannels()]);
+    return projects.map((project) => ({ project, isInTeam: channelOf(channels, project.id) !== null }));
+  }
+
+  private async others({ user }: Settings, members: string[]) {
+    const people = await this.parts.chat().people();
+    return people.filter((p) => p.id !== user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  }
+}

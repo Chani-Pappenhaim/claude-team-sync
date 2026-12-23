@@ -2,7 +2,7 @@ import { FileStore } from '../adapters/file-store.ts';
 import { detectProject } from '../adapters/git.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
-import { SlackSession } from '../adapters/slack-session.ts';
+import { SlackSession, type Connection } from '../adapters/slack-session.ts';
 import { signInToSlack } from '../adapters/slack-sign-in.ts';
 import { windowsVault } from '../adapters/windows-vault.ts';
 import { Inbox } from '../app/inbox.ts';
@@ -17,7 +17,7 @@ const SETTINGS = 'settings';
 export const local = new FileStore();
 
 const testSite = LOCAL_TEST_SITE.test(process.env.TEAM_SYNC_TEST_SITE ?? '') ? process.env.TEAM_SYNC_TEST_SITE! : null;
-const site = testSite ?? SLACK;
+export const site = testSite ?? SLACK;
 const session = new SlackSession({ local, vault: windowsVault, site });
 
 /** In tests, stands in for a person who presses the button on the join page and approves. */
@@ -31,7 +31,19 @@ const testBrowser = testSite && { port: Number(process.env.TEAM_SYNC_TEST_PORT),
 
 export const projectFolder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
 
-const openChat = (timeoutMs?: number) => new SlackChat({ session, local, site, ...(timeoutMs && { timeoutMs }) });
+export const openChat = (timeoutMs?: number) => new SlackChat({ session, local, site, ...(timeoutMs && { timeoutMs }) });
+
+export const readSettings = () => local.read<Settings>(SETTINGS);
+
+/** Saves an approved connection and learns who the person is. */
+export async function remember(connection: Connection, windowsNotifications = false): Promise<Settings> {
+  await session.save(connection);
+  const chat = openChat();
+  const { user, workspace, workspaceName } = await chat.whoAmI();
+  const settings = { workspace, workspaceName, user, name: (await chat.person(user))?.name ?? user, windowsNotifications };
+  local.write(SETTINGS, settings);
+  return settings;
+}
 
 /** Opens the join page and remembers the connection once the person approves. */
 export function joinTeam(folder: string, windowsNotifications: boolean) {
@@ -39,11 +51,7 @@ export function joinTeam(folder: string, windowsNotifications: boolean) {
     site,
     ...testBrowser,
     complete: async (connection) => {
-      await session.save(connection);
-      const chat = openChat();
-      const { user, workspace, workspaceName } = await chat.whoAmI();
-      const name = (await chat.person(user))?.name ?? user;
-      local.write(SETTINGS, { workspace, workspaceName, user, name, windowsNotifications } satisfies Settings);
+      const { name, workspaceName } = await remember(connection, windowsNotifications);
       const team = (await openTeam(folder))!;
       const isInChannel = await (team.channel?.roster.refresh() ?? Promise.reject(new UserError(''))).then(() => true, () => false);
       return { name, workspaceName, projectName: team.channel?.project.name ?? null, isInChannel };
@@ -62,17 +70,27 @@ export async function leaveSlack(): Promise<{ isEndedInSlack: boolean }> {
 export interface Team {
   settings: Settings;
   /** Null when the folder is not a project shared through git. */
-  channel: { project: Project; roster: Roster; messenger: Messenger; inbox: Inbox } | null;
+  channel: ProjectTeam | null;
+}
+
+export interface ProjectTeam {
+  project: Project;
+  roster: Roster;
+  messenger: Messenger;
+  inbox: Inbox;
+}
+
+export function openProject(settings: Settings, project: Project, timeoutMs?: number): ProjectTeam {
+  const context = { chat: openChat(timeoutMs), local, settings, project };
+  const roster = new Roster(context);
+  const messenger = new Messenger({ ...context, roster });
+  return { project, roster, messenger, inbox: new Inbox({ messenger, local, settings, project }) };
 }
 
 /** Connects the parts for one project folder, or returns null before setup. */
 export async function openTeam(folder: string, timeoutMs?: number): Promise<Team | null> {
-  const settings = local.read<Settings>(SETTINGS);
+  const settings = readSettings();
   if (!settings) return null;
   const project = await detectProject(folder);
-  if (!project) return { settings, channel: null };
-  const context = { chat: openChat(timeoutMs), local, settings, project };
-  const roster = new Roster(context);
-  const messenger = new Messenger({ ...context, roster });
-  return { settings, channel: { project, roster, messenger, inbox: new Inbox({ messenger, local, settings, project }) } };
+  return { settings, channel: project && openProject(settings, project, timeoutMs) };
 }

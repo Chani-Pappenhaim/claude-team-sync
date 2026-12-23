@@ -1,5 +1,6 @@
 import { text } from "node:stream/consumers";
-import { _enum, announcement, contextFor, object, openTeam, projectFolder, string } from "./present-bfeac4f4.mjs";
+import { _enum, object, openTeam, projectFolder, string } from "./compose-f1fb080e.mjs";
+import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
 const STALE_MS = 6e4;

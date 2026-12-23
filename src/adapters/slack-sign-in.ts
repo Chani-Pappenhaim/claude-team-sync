@@ -16,9 +16,9 @@ export interface SignInOptions<T extends Welcome> {
   openBrowser?: (address: string) => void;
 }
 
-const openWindowsBrowser = (address: string) => void execFile('rundll32', ['url.dll,FileProtocolHandler', address], () => {});
+export const openWindowsBrowser = (address: string) => void execFile('rundll32', ['url.dll,FileProtocolHandler', address], () => {});
 
-function show(response: ServerResponse, html: string): void {
+export function show(response: ServerResponse, html: string): void {
   response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
@@ -28,9 +28,15 @@ function show(response: ServerResponse, html: string): void {
   }).end(html);
 }
 
-/** Guides the person through joining in her own browser. No secret of the app is needed. */
-export function signInToSlack<T extends Welcome>(options: SignInOptions<T>): Promise<T> {
-  const { site, complete, port = RETURN_PORT, waitMs = 4 * 60_000, openBrowser = openWindowsBrowser } = options;
+export interface SignInRequest {
+  /** The Slack page in which the person approves. */
+  address: string;
+  state: string;
+  exchange: (code: string) => Promise<Connection>;
+}
+
+/** Prepares one approval in Slack. No secret of the app is needed. */
+export function prepareSignIn(site: string, port: number): SignInRequest {
   const redirect = `http://localhost:${port}${RETURN_PATH}`;
   const verifier = randomBytes(48).toString('base64url');
   const state = randomBytes(24).toString('base64url');
@@ -43,10 +49,18 @@ export function signInToSlack<T extends Welcome>(options: SignInOptions<T>): Pro
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   })}`;
-  const finish = async (code: string) => {
+  const exchange = async (code: string) => {
     const params = { client_id: CLIENT_ID, code, code_verifier: verifier, redirect_uri: redirect, grant_type: 'authorization_code' };
-    return complete(connectionFrom(CLIENT_ID, await callSlack({ site, method: 'oauth.v2.access', params })));
+    return connectionFrom(CLIENT_ID, await callSlack({ site, method: 'oauth.v2.access', params }));
   };
+  return { address, state, exchange };
+}
+
+/** Guides the person through joining in her own browser. */
+export function signInToSlack<T extends Welcome>(options: SignInOptions<T>): Promise<T> {
+  const { site, complete, port = RETURN_PORT, waitMs = 4 * 60_000, openBrowser = openWindowsBrowser } = options;
+  const { address, state, exchange } = prepareSignIn(site, port);
+  const finish = async (code: string) => complete(await exchange(code));
 
   return new Promise((resolve, reject) => {
     let isAnswered = false;
