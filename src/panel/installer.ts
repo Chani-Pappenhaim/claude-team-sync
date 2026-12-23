@@ -13,6 +13,7 @@ const manifest = z.object({ version: z.string() });
 export interface Installer {
   isInstalled(): Promise<boolean>;
   install(): Promise<void>;
+  uninstall(): Promise<void>;
 }
 
 export type Run = (program: string, args: string[]) => Promise<{ isDone: boolean; output: string }>;
@@ -76,6 +77,11 @@ export class ClaudeInstaller implements Installer {
     }
   }
 
+  async uninstall(): Promise<void> {
+    if (await this.installed()) await this.claude(['plugin', 'uninstall', PLUGIN]);
+    await this.claude(['plugin', 'marketplace', 'remove', 'team-tools']);
+  }
+
   private async installed() {
     const list = installedList.safeParse(JSON.parse(await this.claude(['plugin', 'list', '--json'])));
     return list.data?.find((p) => p.id === PLUGIN) ?? null;
@@ -89,7 +95,7 @@ export class ClaudeInstaller implements Installer {
   private async claude(args: string[]): Promise<string> {
     this.program ??= this.findProgram();
     const { isDone, output } = await this.run(await this.program, args);
-    if (!isDone) throw new UserError(`Claude Code could not install the plugin. ${output.slice(-300)}`);
+    if (!isDone) throw new UserError(`Claude Code could not change the plugin. ${output.slice(-300)}`);
     return output;
   }
 

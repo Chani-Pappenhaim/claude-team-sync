@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeInstaller, type Run } from '../../src/panel/installer.ts';
-import { createShortcut } from '../../src/panel/shortcut.ts';
 import { knownProjects } from '../../src/panel/projects.ts';
 import { temporaryFolder } from '../support/team.ts';
 
@@ -57,6 +56,18 @@ describe('installing into Claude Code', () => {
   });
 });
 
+describe('removing from Claude Code', () => {
+  it('removes the plugin and then the place it came from', async () => {
+    installed = [{ id: 'team-sync@team-tools', version: '2.0.0' }];
+    await installer().uninstall();
+    expect(calls.slice(-2)).toEqual(['plugin uninstall team-sync@team-tools', 'plugin marketplace remove team-tools']);
+  });
+  it('skips a plugin that is already gone', async () => {
+    await installer().uninstall();
+    expect(calls).not.toContain('plugin uninstall team-sync@team-tools');
+  });
+});
+
 describe('projects known to Claude Code', () => {
   it('lists shared projects once and skips missing and private folders', async () => {
     const [a, b, plain] = [temporaryFolder(), temporaryFolder(), temporaryFolder()];
@@ -68,13 +79,5 @@ describe('projects known to Claude Code', () => {
     fs.writeFileSync(record, JSON.stringify({ projects: { [a]: {}, [b]: {}, [plain]: {}, 'C:/none': {} } }));
     expect(await knownProjects(record)).toEqual([{ id: 'github.com/team/app', name: 'app' }]);
     expect(await knownProjects(path.join(plain, 'none.json'))).toEqual([]);
-  });
-});
-
-describe.runIf(process.platform === 'win32')('the desktop shortcut', () => {
-  it('is created in the given folder', async () => {
-    const folder = temporaryFolder();
-    await createShortcut('C:\\יעד\\panel.mjs', folder);
-    expect(fs.readdirSync(folder)).toEqual(['הצוות שלי.lnk']);
   });
 });

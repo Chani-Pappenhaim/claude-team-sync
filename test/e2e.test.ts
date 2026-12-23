@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -97,6 +98,28 @@ describe('Feature: the bundled plugin', () => {
     expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual({ isEndedInSlack: true });
     expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
   }, 60_000);
+
+  it('Given the window is open, When it is replaced and then uninstalled, Then the old one ends and no saved data is left', async () => {
+    const home = temporaryFolder();
+    const nowhere = temporaryFolder();
+    const env = { ...process.env, TEAM_SYNC_HOME: home, TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_PORT: '41791', LOCALAPPDATA: nowhere, APPDATA: nowhere, USERPROFILE: nowhere };
+    const record = path.join(home, 'panel.json');
+    const run = (option: string) => execFileAsync(process.execPath, [path.join(dist, 'panel.mjs'), option], env, '');
+    const opened = async () => {
+      await expect.poll(() => fs.existsSync(record), { timeout: 10_000 }).toBe(true);
+      return JSON.parse(fs.readFileSync(record, 'utf8')).address as string;
+    };
+    await run('--restart');
+    const first = await opened();
+    await run('--restart');
+    const second = await opened();
+    expect(second).not.toBe(first);
+    expect((await fetch(second)).status).toBe(200);
+    fs.writeFileSync(path.join(home, 'settings.json'), '{}');
+    await run('--uninstall');
+    await expect(fetch(second)).rejects.toThrow();
+    expect(fs.existsSync(home)).toBe(false);
+  }, 40_000);
 
   it('Given no connection to the network, When a hook runs, Then the user is not interrupted', async () => {
     const lea = await claudeOf('ULEA');

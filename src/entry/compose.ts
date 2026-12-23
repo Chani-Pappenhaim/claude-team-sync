@@ -27,7 +27,7 @@ async function approveInTest(address: string): Promise<void> {
   await fetch(`${link}&test_user=${process.env.TEAM_SYNC_TEST_USER}`);
 }
 
-const testBrowser = testSite && { port: Number(process.env.TEAM_SYNC_TEST_PORT), openBrowser: (address: string) => void approveInTest(address) };
+export const testBrowser = testSite && { port: Number(process.env.TEAM_SYNC_TEST_PORT), openBrowser: (address: string) => void approveInTest(address) };
 
 export const projectFolder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
 

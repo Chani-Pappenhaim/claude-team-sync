@@ -5895,7 +5895,7 @@ const WAIT_MS = 45e3;
 const defaultFolder = () => process.env.TEAM_SYNC_HOME || path.join(os.homedir(), ".claude-team-sync");
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 /** Keeps private data as files in the user's home folder. */
-var FileStore = class {
+var FileStore = class FileStore {
 	folder;
 	constructor(folder = defaultFolder()) {
 		this.folder = folder;
@@ -5928,6 +5928,19 @@ var FileStore = class {
 	remove(name) {
 		fs.rmSync(this.file(name), { force: true });
 	}
+	/** Removes everything that was saved, and leaves files of other programs alone. */
+	clear() {
+		const isOurs = /\.(json|tmp)$/;
+		for (const { name } of this.entries().filter((e) => e.name !== "app")) {
+			const target = path.join(this.folder, name);
+			if (isOurs.test(name)) fs.rmSync(target, { force: true });
+			else if (fs.statSync(target).isDirectory()) new FileStore(target).clear();
+		}
+		if (this.entries().length === 0) fs.rmSync(this.folder, {
+			recursive: true,
+			force: true
+		});
+	}
 	names(folder) {
 		try {
 			return fs.readdirSync(path.join(this.folder, folder)).filter((f) => f.endsWith(".json")).map((f) => `${folder}/${f.slice(0, -5)}`);
@@ -5957,6 +5970,9 @@ var FileStore = class {
 	}
 	prune(folder) {
 		for (const name of this.names(folder)) if (this.age(name) > KEEP_MS) this.remove(name);
+	}
+	entries() {
+		return fs.existsSync(this.folder) ? fs.readdirSync(this.folder, { withFileTypes: true }) : [];
 	}
 	age(name) {
 		return Date.now() - (fs.statSync(this.file(name), { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
@@ -7233,4 +7249,4 @@ async function openTeam(folder, timeoutMs) {
 		channel: project && openProject(settings, project, timeoutMs)
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, channelOf, clone, defaultFolder, detectProject, discriminatedUnion, escape, intersection, joinTeam, lazy, leaveSlack, literal, local, looseObject, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectFolder, readSettings, record, remember, safeParse, show, site, string, toJSONSchema, union, unknown };
+export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, channelOf, clone, defaultFolder, detectProject, discriminatedUnion, escape, intersection, joinTeam, lazy, leaveSlack, literal, local, looseObject, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectFolder, readSettings, record, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };

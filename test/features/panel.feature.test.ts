@@ -10,6 +10,7 @@ let address = '';
 let settings: Settings | null;
 let isInstalled = true;
 let installs = 0;
+let stops = 0;
 let problem: Error | null = null;
 const other: Project = { id: 'github.com/team/other', name: 'other' };
 
@@ -23,6 +24,7 @@ async function open(computer: Computer) {
   isInstalled = true;
   installs = 0;
   problem = null;
+  stops = 0;
   panel = new Panel({
     site: team.site,
     installer: { isInstalled: async () => isInstalled, install: async () => {
@@ -34,6 +36,7 @@ async function open(computer: Computer) {
     settings: () => settings,
     remember: async () => (settings = computer.settings),
     leave: async () => void (settings = null),
+    stop: () => void (stops += 1),
     chat: () => computer.chat,
     roster: (_, on) => computerOf(team.site, computer.user, on, computer.folder).roster,
   });
@@ -141,6 +144,17 @@ describe('Feature: managing the team from the window', () => {
     team.slack.users.push({ id: 'UEVIL', name: 'evil', profile: { display_name: '<img src=x>' } });
     await open(team.lea);
     expect(await see(inProject('add'))).not.toContain('<img');
+  });
+});
+
+describe('Feature: replacing an open window', () => {
+  it('Given a newer version is being installed, When it asks the old window to end, Then only a request with the private address works', async () => {
+    await open(team.lea);
+    await fetch(new URL('/guess/stop', address), { method: 'POST' });
+    await see('stop');
+    expect(stops).toBe(0);
+    await press('stop');
+    expect(stops).toBe(1);
   });
 });
 

@@ -16,11 +16,13 @@ const MAX_FORM = 100_000;
 
 export interface PanelParts {
   site: string;
-  installer: Installer;
+  installer: Pick<Installer, 'isInstalled' | 'install'>;
   projects: () => Promise<Project[]>;
   settings: () => Settings | null;
   remember: (connection: Connection) => Promise<Settings>;
   leave: () => Promise<unknown>;
+  /** Ends the program behind the window. */
+  stop: () => void;
   chat: () => TeamChat;
   roster: (settings: Settings, project: Project) => Roster;
 }
@@ -132,6 +134,10 @@ export class Panel {
 
   private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
     if (action === 'join') return this.join();
+    if (action === 'stop') {
+      setImmediate(this.parts.stop);
+      return { html: pages.byePage(this.links) };
+    }
     if (action === 'leave') {
       await this.parts.leave();
       return { html: pages.byePage(this.links) };

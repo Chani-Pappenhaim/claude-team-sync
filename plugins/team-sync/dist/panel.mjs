@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import path from "node:path";
-import { ChatError, RETURN_PORT, UserError, addLabel, array, channelOf, defaultFolder, detectProject, escape, leaveSlack, local, looseObject, object, openChat, openProject, openWindowsBrowser, page, prepareSignIn, readSettings, record, remember, show, site, string, unknown } from "./compose-f1fb080e.mjs";
+import { ChatError, RETURN_PORT, UserError, addLabel, array, channelOf, defaultFolder, detectProject, escape, leaveSlack, local, looseObject, object, openChat, openProject, openWindowsBrowser, page, prepareSignIn, readSettings, record, remember, show, site, string, testBrowser, unknown } from "./compose-f1fb080e.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
@@ -81,6 +81,19 @@ var ClaudeInstaller = class {
 			this.home
 		]);
 	}
+	async uninstall() {
+		if (await this.installed()) await this.claude([
+			"plugin",
+			"uninstall",
+			PLUGIN
+		]);
+		await this.claude([
+			"plugin",
+			"marketplace",
+			"remove",
+			"team-tools"
+		]);
+	}
 	async installed() {
 		return installedList.safeParse(JSON.parse(await this.claude([
 			"plugin",
@@ -95,7 +108,7 @@ var ClaudeInstaller = class {
 	async claude(args) {
 		this.program ??= this.findProgram();
 		const { isDone, output } = await this.run(await this.program, args);
-		if (!isDone) throw new UserError(`Claude Code could not install the plugin. ${output.slice(-300)}`);
+		if (!isDone) throw new UserError(`Claude Code could not change the plugin. ${output.slice(-300)}`);
 		return output;
 	}
 	async findProgram() {
@@ -260,6 +273,10 @@ var Panel = class {
 	}
 	async act(action, id, part, form) {
 		if (action === "join") return this.join();
+		if (action === "stop") {
+			setImmediate(this.parts.stop);
+			return { html: byePage(this.links) };
+		}
 		if (action === "leave") {
 			await this.parts.leave();
 			return { html: byePage(this.links) };
@@ -350,48 +367,33 @@ var Panel = class {
 		return (await this.parts.chat().people()).filter((p) => p.id !== user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, "he"));
 	}
 };
-// src/panel/shortcut.ts
-const NAME = "הצוות שלי.lnk";
-/** Puts a shortcut to the team's window on the desktop. Joining goes on without it when Windows refuses. */
-function createShortcut(program, folder = "") {
-	const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-	const script = [
-		"$shell = New-Object -ComObject WScript.Shell",
-		"$folder = if ($env:TEAM_SYNC_FOLDER) { $env:TEAM_SYNC_FOLDER } else { [Environment]::GetFolderPath('Desktop') }",
-		"$link = $shell.CreateShortcut((Join-Path $folder $env:TEAM_SYNC_LINK))",
-		"$link.TargetPath = $env:TEAM_SYNC_NODE",
-		"$link.Arguments = [char]34 + $env:TEAM_SYNC_PROGRAM + [char]34",
-		"$link.WindowStyle = 7",
-		"$link.Save()"
-	].join("; ");
-	const child = spawn(powershell, [
-		"-NoProfile",
-		"-NonInteractive",
-		"-Command",
-		script
-	], {
-		env: {
-			...process.env,
-			TEAM_SYNC_LINK: NAME,
-			TEAM_SYNC_FOLDER: folder,
-			TEAM_SYNC_NODE: process.execPath,
-			TEAM_SYNC_PROGRAM: program
-		},
-		stdio: "ignore",
-		windowsHide: true
-	});
-	return new Promise((resolve) => {
-		child.on("error", () => resolve());
-		child.on("close", () => resolve());
-	});
-}
 // src/entry/panel.ts
 const IDLE_MS = 12e5;
 const RECORD = "panel";
-const home = path.join(defaultFolder(), "app");
+const installer = new ClaudeInstaller(path.resolve(import.meta.dirname, "..", "..", ".."), path.join(defaultFolder(), "app"));
+const openBrowser = testBrowser ? () => {} : openWindowsBrowser;
+function stop() {
+	local.remove(RECORD);
+	process.exit(0);
+}
+/** Ends a window that is still open, for example one of an older version. */
+async function stopOpenWindow() {
+	const open = local.read(RECORD);
+	if (!open) return;
+	await fetch(new URL("stop", open.address), {
+		method: "POST",
+		signal: AbortSignal.timeout(5e3)
+	}).catch(() => {});
+	local.remove(RECORD);
+}
+/** Leaves nothing behind. Every step runs even when an earlier one is impossible. */
+async function uninstall() {
+	await stopOpenWindow();
+	await Promise.all([installer.uninstall().catch(() => {}), readSettings() && leaveSlack()]);
+	local.clear();
+}
 /** Serves the window until nobody has used it for a while. */
 async function serve() {
-	const installer = new ClaudeInstaller(path.resolve(import.meta.dirname, "..", "..", ".."), home);
 	const panel = new Panel({
 		site,
 		projects: () => knownProjects(),
@@ -400,34 +402,31 @@ async function serve() {
 		leave: leaveSlack,
 		chat: openChat,
 		roster: (settings, project) => openProject(settings, project).roster,
-		installer: {
-			isInstalled: () => installer.isInstalled(),
-			install: async () => {
-				await installer.install();
-				await createShortcut(path.join(home, "plugins", "team-sync", "dist", "panel.mjs"));
-			}
-		}
+		installer,
+		stop
 	});
 	let address;
 	try {
-		address = await panel.listen(RETURN_PORT);
+		address = await panel.listen(testBrowser ? testBrowser.port : RETURN_PORT);
 	} catch {
 		const open = local.read(RECORD);
-		if (open) openWindowsBrowser(open.address);
+		if (open) openBrowser(open.address);
 		return;
 	}
 	local.write(RECORD, { address });
-	openWindowsBrowser(address);
+	openBrowser(address);
 	setInterval(() => {
-		if (Date.now() - panel.lastUsed < IDLE_MS) return;
-		local.remove(RECORD);
-		process.exit(0);
+		if (Date.now() - panel.lastUsed >= IDLE_MS) stop();
 	}, 6e4);
 }
 if (process.argv.includes("--serve")) await serve();
-else spawn(process.execPath, [import.meta.filename, "--serve"], {
-	detached: true,
-	stdio: "ignore",
-	windowsHide: true
-}).unref();
+else if (process.argv.includes("--uninstall")) await uninstall();
+else {
+	if (process.argv.includes("--restart")) await stopOpenWindow();
+	spawn(process.execPath, [import.meta.filename, "--serve"], {
+		detached: true,
+		stdio: "ignore",
+		windowsHide: true
+	}).unref();
+}
 export {};

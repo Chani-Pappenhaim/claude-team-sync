@@ -38,6 +38,21 @@ describe.runIf(process.platform === 'win32')('Windows protection', () => {
 });
 
 describe('local files', () => {
+  it('clears what was saved, and keeps the program and files of others', () => {
+    const folder = path.join(temporaryFolder(), 'home');
+    const store = new FileStore(folder);
+    store.write('settings', 1);
+    store.write('seen/a', 1);
+    store.write('app/plugin', 1);
+    fs.writeFileSync(path.join(folder, 'notes.txt'), 'x');
+    store.clear();
+    expect(fs.readdirSync(folder).sort()).toEqual(['app', 'notes.txt']);
+    fs.rmSync(path.join(folder, 'notes.txt'));
+    fs.rmSync(path.join(folder, 'app'), { recursive: true });
+    store.clear();
+    expect(fs.existsSync(folder)).toBe(false);
+    expect(() => store.clear()).not.toThrow();
+  });
   it('keeps, lists, claims and removes', () => {
     const store = new FileStore(temporaryFolder());
     expect(store.read('folder/x')).toBeNull();
