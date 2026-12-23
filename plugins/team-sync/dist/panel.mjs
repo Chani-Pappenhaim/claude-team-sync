@@ -242,7 +242,7 @@ var Panel = class {
 		if (step.message) this.message = step.message;
 		if (step.goTo !== void 0) response.writeHead(303, {
 			location: `${this.links.base}/${step.goTo}`,
-			"referrer-policy": "no-referrer"
+			"referrer-policy": "same-origin"
 		}).end();
 		else if (step.html) show(response, step.html);
 		else response.writeHead(404).end();
@@ -252,6 +252,7 @@ var Panel = class {
 		return new URLSearchParams(await text(request));
 	}
 	async view(action, id, part) {
+		if (action === "join" || action === "leave") return { goTo: "" };
 		const settings = this.parts.settings();
 		this.isReady ||= await this.parts.installer.isInstalled();
 		if (!settings || !this.isReady) return { html: startPage(this.links, settings !== null) };

@@ -6541,7 +6541,7 @@ function show(response, html) {
 	response.writeHead(200, {
 		"content-type": "text/html; charset=utf-8",
 		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-		"referrer-policy": "no-referrer",
+		"referrer-policy": "same-origin",
 		"cache-control": "no-store",
 		connection: "close"
 	}).end(html);

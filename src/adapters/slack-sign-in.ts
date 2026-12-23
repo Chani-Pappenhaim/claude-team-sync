@@ -22,7 +22,8 @@ export function show(response: ServerResponse, html: string): void {
   response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
     'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
-    'referrer-policy': 'no-referrer',
+    // Hides the private address from Slack. Hiding it from ourselves too would make browsers send our own forms without an origin.
+    'referrer-policy': 'same-origin',
     'cache-control': 'no-store',
     connection: 'close',
   }).end(html);

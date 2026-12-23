@@ -106,7 +106,7 @@ export class Panel {
       step = { html: pages.errorPage(this.links, explain(error)) };
     }
     if (step.message) this.message = step.message;
-    if (step.goTo !== undefined) response.writeHead(303, { location: `${this.links.base}/${step.goTo}`, 'referrer-policy': 'no-referrer' }).end();
+    if (step.goTo !== undefined) response.writeHead(303, { location: `${this.links.base}/${step.goTo}`, 'referrer-policy': 'same-origin' }).end();
     else if (step.html) show(response, step.html);
     else response.writeHead(404).end();
   }
@@ -117,6 +117,8 @@ export class Panel {
   }
 
   private async view(action: string, id: string, part: string): Promise<Step> {
+    // Reloading the page that follows a button starts over.
+    if (action === 'join' || action === 'leave') return { goTo: '' };
     const settings = this.parts.settings();
     this.isReady ||= await this.parts.installer.isInstalled();
     if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };

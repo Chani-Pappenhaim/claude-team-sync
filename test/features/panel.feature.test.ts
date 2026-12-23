@@ -51,7 +51,12 @@ afterEach(async () => {
 
 const at = (path = '') => new URL(path, address).href;
 const see = async (path = '') => (await fetch(at(path))).text();
-const press = async (path: string, form: [string, string][] = []) => (await fetch(at(path), { method: 'POST', body: new URLSearchParams(form) })).text();
+/** Presses a button the way a browser does: the origin it sends depends on the policy of the page. */
+const press = async (path: string, form: [string, string][] = []) => {
+  const policy = (await fetch(address)).headers.get('referrer-policy');
+  const origin = policy === 'no-referrer' ? 'null' : new URL(address).origin;
+  return (await fetch(at(path), { method: 'POST', body: new URLSearchParams(form), headers: { origin } })).text();
+};
 const inProject = (action = '', on = project) => `project/${encodeURIComponent(on.id)}${action && `/${action}`}`;
 
 describe('Feature: joining from the window', () => {
@@ -67,6 +72,13 @@ describe('Feature: joining from the window', () => {
     expect(arrived).toContain('ההצטרפות הושלמה');
     expect(arrived).toContain('<bdi>app</bdi>');
     expect(await see()).not.toContain('ההצטרפות הושלמה');
+  });
+
+  it('Given the page after a button, When she reloads it, Then she is back at the start', async () => {
+    await open(team.rachel);
+    [settings, isInstalled] = [null, false];
+    expect(await see('join')).toContain('<button class="button">הצטרפות</button>');
+    expect(installs).toBe(0);
   });
 
   it('Given an older version, When she presses, Then it is updated without connecting again', async () => {
@@ -165,9 +177,9 @@ describe('Feature: only the person herself can use the window', () => {
     const remove = { method: 'POST', body: new URLSearchParams([['person', 'USARA']]) };
     const statuses = await Promise.all([
       fetch(origin), fetch(`${origin}/guess/`), fetch(`${origin}/slack?code=x&state=y`), fetch(`${origin}/guess/${inProject('remove')}`, remove),
-      fetch(at(inProject('remove')), { ...remove, headers: { origin: 'https://evil.example' } }), fetch(at('unknown')), fetch(at(inProject('unknown')), remove),
+      fetch(at(inProject('remove')), { ...remove, headers: { origin: 'https://evil.example' } }), fetch(at(inProject('remove')), { ...remove, headers: { origin: 'null' } }), fetch(at('unknown')), fetch(at(inProject('unknown')), remove),
     ].map(async (r) => (await r).status));
-    expect(statuses).toEqual(Array(7).fill(404));
+    expect(statuses).toEqual(Array(8).fill(404));
     expect(team.slack.channel.members).toContain('USARA');
   });
 
@@ -175,6 +187,6 @@ describe('Feature: only the person herself can use the window', () => {
     await open(team.lea);
     const { headers } = await fetch(address);
     expect(headers.get('content-security-policy')).toContain("default-src 'none'");
-    expect(headers.get('referrer-policy')).toBe('no-referrer');
+    expect(headers.get('referrer-policy')).toBe('same-origin');
   });
 });
