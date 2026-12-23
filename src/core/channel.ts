@@ -33,6 +33,9 @@ export function describeChannel({ id, name }: Project, leads: string[]): string 
   return text;
 }
 
+/** The description of a private channel for some of the project's team. */
+export const describeRoom = ({ id, name }: Project) => `team-sync private [${id}] "${name}"`;
+
 function projectOf({ purpose }: Channel): Project | null {
   const [, id, name] = DESCRIPTION.exec(purpose) ?? [];
   return id && name ? { id, name } : null;
@@ -60,4 +63,9 @@ export function leadsOf({ creator, purpose, purposeSetBy }: Channel): string[] {
 export function channelNameFor(projectName: string): string {
   const name = projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '');
   return `team-${name || 'project'}`;
+}
+
+/** A name for a private channel between a few people. Slack allows up to 80 characters. */
+export function roomNameFor(start: string, handles: string[]): string {
+  return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-'))].join('-').slice(0, 70);
 }

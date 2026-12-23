@@ -6,18 +6,22 @@ import { callSlack } from './slack-api.ts';
 const RECORD = 'connection';
 const RENEW_BEFORE_MS = 10 * 60_000;
 
-const connectionSchema = z.object({ clientId: z.string(), accessToken: z.string(), refreshToken: z.string(), expiresAt: z.number() });
+const connectionSchema = z.object({
+  clientId: z.string(), accessToken: z.string(), refreshToken: z.string(), expiresAt: z.number(),
+  /** The permissions that Slack gave. */
+  scopes: z.array(z.string()).default([]),
+});
 export type Connection = z.infer<typeof connectionSchema>;
 
-const grant = z.object({ access_token: z.string(), refresh_token: z.string(), expires_in: z.number() });
+const grant = z.object({ access_token: z.string(), refresh_token: z.string(), expires_in: z.number(), scope: z.string().default('') });
 const grantAnswer = z.union([z.object({ authed_user: grant }).transform((a) => a.authed_user), grant]);
 
 /** Reads the tokens from Slack's answer to a sign-in or a renewal. */
 export function connectionFrom(clientId: string, answer: unknown): Connection {
   const found = grantAnswer.safeParse(answer);
   if (!found.success) throw new UserError('Slack did not return a renewable connection. Check that token rotation is on in the Slack app.');
-  const { access_token: accessToken, refresh_token: refreshToken, expires_in } = found.data;
-  return { clientId, accessToken, refreshToken, expiresAt: Date.now() + expires_in * 1000 };
+  const { access_token: accessToken, refresh_token: refreshToken, expires_in, scope } = found.data;
+  return { clientId, accessToken, refreshToken, expiresAt: Date.now() + expires_in * 1000, scopes: scope.split(',').filter(Boolean) };
 }
 
 /** The last opened record, so that it is not opened again for every request. */

@@ -66,7 +66,7 @@ export const joinPage = (address: string) => page('הצטרפות לצוות', `
     <li>לוחצים <bdi>Allow</bdi>, וזהו.</li>
   </ul>
   <a class="button" href="${escape(address)}">התחברות ל-Slack</a>
-  <p class="soft">ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
+  <p class="soft">ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
 
 export function welcomePage({ name, workspaceName, projectName, isInChannel }: Welcome): string {
   const project = projectName && `<bdi>${escape(projectName)}</bdi>`;

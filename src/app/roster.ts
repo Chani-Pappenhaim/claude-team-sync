@@ -97,7 +97,7 @@ export class Roster {
     const person = findPerson(await chat.people(), nameOrHandle, (wanted) =>
       `Nobody called "${wanted}" is in the Slack workspace. Invite them to the workspace in Slack first.`);
     if (members.some((m) => m.id === person.id)) throw new UserError(`${person.name} is already on the team.`);
-    await chat.addToChannel(this.snapshot()!.channel.id, person.id);
+    await chat.addToChannel(this.snapshot()!.channel.id, [person.id]);
     await this.refresh();
     return person;
   }

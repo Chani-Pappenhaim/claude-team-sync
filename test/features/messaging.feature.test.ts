@@ -21,11 +21,12 @@ describe('Feature: messages between teammates', () => {
     expect(team.slack.channel.messages[0]!.text).not.toContain('<');
   });
 
-  it('Given three teammates, When one writes to two by name, Then only a private group conversation gets it', async () => {
+  it('Given three teammates, When one writes to two by name, Then only a private channel for the three gets it', async () => {
     await team.rachel.messenger.send('question', ['לאה', '@sara'], 'סיימתן?');
     for (const reader of [team.lea, team.sara]) expect(await received(reader)).toMatchObject([{ text: 'סיימתן?', isPrivate: true, kind: 'question', to: ['ULEA', 'USARA'] }]);
     expect(team.slack.channel.messages).toEqual([]);
-    expect(team.slack.direct('ULEA', 'URACHEL', 'USARA').messages[0]!.text).toBe('*\u200f[app · שאלה]* סיימתן?');
+    expect(team.slack.room('ULEA', 'URACHEL', 'USARA')).toMatchObject({ name: 'team-app-lea-rachel-sara', type: 'private_channel' });
+    expect(team.slack.room('ULEA', 'URACHEL', 'USARA').messages[0]!.text).toBe('*\u200f[app · שאלה]* סיימתן?');
   });
 
   it('Given a private message, When someone else checks, Then she sees nothing, even as team lead', async () => {
@@ -97,7 +98,7 @@ describe('Feature: messages between teammates', () => {
 });
 
 describe('Feature: writing in Slack itself', () => {
-  it('Given a group conversation, When syncing again and again, Then its messages keep arriving', async () => {
+  it('Given a private channel for several, When syncing again and again, Then its messages keep arriving', async () => {
     await team.rachel.messenger.send('message', ['lea', 'sara'], 'א');
     expect(await received(team.sara)).toHaveLength(1);
     await team.rachel.messenger.send('message', ['lea', 'sara'], 'ב');
@@ -129,23 +130,10 @@ describe('Feature: writing in Slack itself', () => {
     expect((await received(team.rachel)).map((m) => m.text)).toEqual(['מתי?', 'מחר', 'או מחרתיים']);
   });
 
-  it('Given personal talk in a private conversation, When syncing, Then it is neither shown nor saved, but answers to the project are', async () => {
-    const direct = team.slack.direct('URACHEL', 'USARA');
-    const personal = team.slack.type(direct, 'URACHEL', 'עניין אישי');
-    team.slack.type(direct, 'USARA', 'תשובה אישית', { thread_ts: personal.ts });
+  it('Given something typed in a private channel of the project, When syncing, Then it arrives', async () => {
     await team.rachel.messenger.send('question', ['sara'], 'מוזג?');
-    team.slack.type(direct, 'USARA', 'כן', { thread_ts: direct.messages.at(-1)!.ts });
-    expect((await received(team.rachel)).map((m) => m.text)).toEqual(['מוזג?', 'כן']);
-    const saved = team.rachel.local.names(`messages/T1-${'a1'.repeat(12)}`).map((n) => JSON.stringify(team.rachel.local.read(n)));
-    expect(saved.join()).toContain('מוזג?');
-    expect(saved.join()).not.toContain('אישי');
-  });
-
-  it('Given talks with people outside the team, When syncing, Then their history is never requested', async () => {
-    const outside = [team.slack.direct('URACHEL', 'UNOA'), team.slack.direct('URACHEL', 'USARA', 'UNOA'), team.slack.direct('URACHEL')];
-    await team.rachel.messenger.sync();
-    const asked = team.slack.callsTo('conversations.history').map((c) => c.params.channel);
-    for (const { id } of outside) expect(asked).not.toContain(id);
+    team.slack.type(team.slack.room('URACHEL', 'USARA'), 'USARA', 'כן');
+    expect(await received(team.rachel)).toMatchObject([{ text: 'מוזג?' }, { text: 'כן', to: ['URACHEL'], isPrivate: true }]);
   });
 
   it('Given system notes and automated posts, When syncing, Then they are left out', async () => {
@@ -162,5 +150,54 @@ describe('Feature: writing in Slack itself', () => {
     team.slack.channel.messages.shift();
     team.slack.channel.messages[0]!.text = 'ב מתוקן';
     expect((await received(team.sara)).map((m) => m.text)).toEqual(['ב מתוקן']);
+  });
+});
+
+describe('Feature: reading only the channels that belong to the project', () => {
+  it('Given other channels and personal talks, When everything is used, Then nothing but the project is ever read', async () => {
+    const other = team.slack.addConversation('private_channel', 'secrets', 'URACHEL', ['URACHEL', 'USARA']);
+    const lookalike = team.slack.addConversation('private_channel', 'x', 'URACHEL', ['URACHEL', 'USARA']);
+    lookalike.purpose = { value: `team-sync private [${'a1'.repeat(12)}] "app"`, creator: 'USARA' };
+    const elsewhere = computerOf(team.site, 'URACHEL', { id: 'b2'.repeat(12), name: 'other' });
+    await elsewhere.roster.open();
+    await elsewhere.roster.invite('sara');
+    await elsewhere.messenger.send('message', ['sara'], 'של פרויקט אחר');
+    const personal = team.slack.direct('URACHEL', 'USARA');
+    for (const place of [other, lookalike, personal]) team.slack.type(place, 'USARA', 'אישי');
+    team.slack.calls.length = 0;
+    const question = await team.rachel.messenger.send('question', ['sara'], 'מוכן?');
+    await team.sara.messenger.reply(question.id, 'כן');
+    await team.sara.messenger.send('message', ['all'], 'לכולן');
+    for (const reader of [team.rachel, team.sara]) expect((await received(reader)).map((m) => m.text)).toEqual(['מוכן?', 'כן', 'לכולן']);
+    const room = question.id.split('-')[0]!;
+    const touched = team.slack.calls.filter((c) => /history|replies|post/i.test(c.method)).map((c) => c.params.channel);
+    expect(new Set(touched)).toEqual(new Set([team.slack.channel.id, room]));
+    expect([other.id, lookalike.id, personal.id]).not.toContain(room);
+    const kept = team.rachel.local.names(`messages/T1-${'a1'.repeat(12)}`).map((n) => JSON.stringify(team.rachel.local.read(n))).join();
+    expect(kept).not.toMatch(/אישי|של פרויקט אחר/);
+  });
+
+  it('Given a private channel, When writing to the same person again, Then it is used again', async () => {
+    const [first, second] = [await team.rachel.messenger.send('message', ['sara'], 'א'), await team.sara.messenger.send('message', ['rachel'], 'ב')];
+    expect(second.id.split('-')[0]).toBe(first.id.split('-')[0]);
+    expect(team.slack.callsTo('conversations.create')).toHaveLength(2);
+  });
+
+  it('Given someone was added to a private channel in Slack, When writing privately, Then she does not get it', async () => {
+    const question = await team.rachel.messenger.send('question', ['sara'], 'רק לך');
+    const room = team.slack.room('URACHEL', 'USARA');
+    await received(team.sara);
+    room.members.push('ULEA');
+    await expect(team.sara.messenger.reply(question.id, 'סוד')).rejects.toThrow('have changed');
+    await team.rachel.messenger.send('message', ['sara'], 'סוד');
+    expect(room.messages.map((m) => m.text).join()).not.toContain('סוד');
+    expect(team.slack.room('URACHEL', 'USARA').messages).toHaveLength(1);
+    expect((await team.sara.messenger.audienceOf(question.id)).sort()).toEqual(['ULEA', 'URACHEL']);
+  });
+
+  it('Given an outsider was added to a private channel, When syncing, Then the channel is not read anymore', async () => {
+    await team.rachel.messenger.send('message', ['sara'], 'פרטי');
+    team.slack.room('URACHEL', 'USARA').members.push('UNOA');
+    expect(await received(team.sara)).toEqual([]);
   });
 });

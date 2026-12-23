@@ -11,12 +11,6 @@
         "groups:read",
         "groups:write",
         "groups:history",
-        "im:read",
-        "im:write",
-        "im:history",
-        "mpim:read",
-        "mpim:write",
-        "mpim:history",
         "users:read"
       ]
     },

@@ -13,6 +13,7 @@ let settings: Settings | null;
 let isInstalled = true;
 let installs = 0;
 let stops = 0;
+let leaves = 0;
 let problem: Error | null = null;
 const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
 const conversations = [
@@ -34,6 +35,7 @@ async function open(computer: Computer) {
   installs = 0;
   problem = null;
   stops = 0;
+  leaves = 0;
   links = new ConversationLinks(computer.local, 'T1', (id) => (id.startsWith('p') ? 'chan_1' : null));
   panel = new Panel({
     site: team.site,
@@ -46,7 +48,7 @@ async function open(computer: Computer) {
     links: () => links,
     settings: () => settings,
     remember: async () => (settings = computer.settings),
-    leave: async () => void (settings = null),
+    leave: async () => void (settings = null, leaves += 1),
     stop: () => void (stops += 1),
     chat: () => computer.chat,
     roster: (_, on) => computerOf(team.site, computer.user, on, computer.folder).roster,
@@ -112,6 +114,21 @@ describe('Feature: joining from the window', () => {
     expect(settings).toBeNull();
   });
 
+  it('Given an approval from an earlier version, When she approves again, Then the earlier one ends first and only channels are asked for', async () => {
+    await open(team.rachel);
+    expect(await see()).not.toContain('אישור מחדש');
+    const { permissions: _, ...early } = team.rachel.settings;
+    for (const saved of [early, { ...early, permissions: { asked: ['groups:read', 'im:history'], given: [] } }]) {
+      settings = saved;
+      expect(await see()).toContain('אישור מחדש');
+    }
+    const next = await press('reconnect');
+    expect([leaves, installs]).toEqual([1, 0]);
+    const link = /class="button" href="([^"]+)"/.exec(next)![1]!.replace(/&#(\d+);/g, (_, c: string) => String.fromCharCode(Number(c)));
+    expect(new URL(link).searchParams.get('user_scope')).toBe('chat:write,groups:read,groups:write,groups:history,users:read');
+    expect(await see('reconnect')).toContain('הצטרפות');
+  });
+
   it('Given she leaves, Then the window says so and offers to connect again', async () => {
     await open(team.rachel);
     expect(await press('leave')).toContain('חיבור מחדש');
@@ -142,11 +159,14 @@ describe('Feature: managing the team from the window', () => {
     expect(await press('open', [['name', '  ']])).toContain('צריך לכתוב שם');
   });
 
-  it('Given a newcomer, When she asks to join, Then the chosen person gets a private Slack message', async () => {
+  it('Given a newcomer, When she asks to join, Then the chosen person is asked in a private channel', async () => {
     await open(computerOf(team.site, 'UNOA'));
     expect(await see('ask')).toContain('value="ULEA" required');
     expect(await press('ask', [['name', 'app'], ['person', 'ULEA']])).toContain('הבקשה נשלחה');
-    expect(team.slack.direct('UNOA', 'ULEA').messages[0]!.text).toContain('[app]* אשמח להצטרף');
+    expect(await press('ask', [['name', 'app'], ['person', 'ULEA']])).toContain('הבקשה נשלחה');
+    const { messages, name } = team.slack.room('UNOA', 'ULEA');
+    expect([name, messages.length]).toEqual(['team-request-lea-noa', 2]);
+    expect(messages[0]!.text).toContain('[app]* אשמח להצטרף');
     expect(await see(inProject())).toContain('את לא בצוות של הפרויקט הזה');
   });
 
