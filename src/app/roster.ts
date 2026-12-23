@@ -1,4 +1,4 @@
-import { channelNameFor, channelOf, describeChannel, leadsOf, type Channel } from '../core/channel.ts';
+import { channelNameFor, channelOf, describeChannel, leadsOf, projectsIn, type Channel } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { findMember, findPerson, requireLead, type Member, type Person } from '../core/team.ts';
 import { scopeOf, type LocalStore, type Project, type Settings, type TeamChat } from './ports.ts';
@@ -70,9 +70,10 @@ export class Roster {
   /** Opens the project's channel. The person who opens it leads the team. */
   async open(): Promise<Member[]> {
     const { chat, project } = this.context;
-    if (channelOf(await chat.myChannels(), project.id)) throw new UserError('This project already has a team channel, and you are in it.');
+    const mine = projectsIn(await chat.myChannels());
+    if (mine.some((p) => p.id === project.id || p.name === project.name)) throw new UserError('PROJECT_EXISTS');
     const channel = await chat.createChannel(channelNameFor(project.name));
-    await chat.setPurpose(channel.id, describeChannel(project.id, []));
+    await chat.setPurpose(channel.id, describeChannel(project, []));
     return this.refresh();
   }
 
@@ -84,7 +85,7 @@ export class Roster {
     const member = findMember(members, nameOrHandle);
     if (member.id === channel.creator) throw new UserError('The person who opened the project channel always stays a team lead.');
     const others = leadsOf(channel).filter((id) => id !== channel.creator && id !== member.id);
-    await chat.setPurpose(channel.id, describeChannel(project.id, isLead ? [...others, member.id] : others));
+    await chat.setPurpose(channel.id, describeChannel(project, isLead ? [...others, member.id] : others));
     await this.refresh();
     return { ...member, isLead };
   }
@@ -129,7 +130,7 @@ export class Roster {
     }
     const found = channelOf(await chat.myChannels(), project.id);
     if (!found) {
-      throw new UserError('You are not in a Slack channel for this project yet. If a teammate already opened one, ask her to add you. Otherwise use open_project_channel.');
+      throw new UserError('You are not in the team of this project anymore. Ask the team lead to add you.');
     }
     return found;
   }

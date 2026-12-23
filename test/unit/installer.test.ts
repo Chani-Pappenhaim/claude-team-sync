@@ -1,9 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ClaudeInstaller, type Run } from '../../src/panel/installer.ts';
-import { knownProjects } from '../../src/panel/projects.ts';
 import { temporaryFolder } from '../support/team.ts';
 
 let source = '';
@@ -65,19 +63,5 @@ describe('removing from Claude Code', () => {
   it('skips a plugin that is already gone', async () => {
     await installer().uninstall();
     expect(calls).not.toContain('plugin uninstall team-sync@team-tools');
-  });
-});
-
-describe('projects known to Claude Code', () => {
-  it('lists shared projects once and skips missing and private folders', async () => {
-    const [a, b, plain] = [temporaryFolder(), temporaryFolder(), temporaryFolder()];
-    for (const folder of [a, b]) {
-      execFileSync('git', ['init', '-q', folder]);
-      execFileSync('git', ['-C', folder, 'remote', 'add', 'origin', 'https://github.com/team/app.git']);
-    }
-    const record = path.join(plain, 'claude.json');
-    fs.writeFileSync(record, JSON.stringify({ projects: { [a]: {}, [b]: {}, [plain]: {}, 'C:/none': {} } }));
-    expect(await knownProjects(record)).toEqual([{ id: 'github.com/team/app', name: 'app' }]);
-    expect(await knownProjects(path.join(plain, 'none.json'))).toEqual([]);
   });
 });

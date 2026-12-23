@@ -6,9 +6,11 @@ import type { Connection } from '../adapters/slack-session.ts';
 import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
 import type { Project, Settings, TeamChat } from '../app/ports.ts';
 import type { Roster } from '../app/roster.ts';
-import { channelOf } from '../core/channel.ts';
+import type { ConversationLinks } from '../app/links.ts';
+import { newProject, projectsIn } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { addLabel } from '../core/message.ts';
+import type { ConversationFolder } from './conversations.ts';
 import type { Installer } from './installer.ts';
 import * as pages from './pages.ts';
 
@@ -17,7 +19,8 @@ const MAX_FORM = 100_000;
 export interface PanelParts {
   site: string;
   installer: Pick<Installer, 'isInstalled' | 'install'>;
-  projects: () => Promise<Project[]>;
+  conversations: () => Promise<ConversationFolder[]>;
+  links: (settings: Settings) => ConversationLinks;
   settings: () => Settings | null;
   remember: (connection: Connection) => Promise<Settings>;
   leave: () => Promise<unknown>;
@@ -46,6 +49,10 @@ function explain(error: unknown): string {
     };
     return known[error.code] ?? `Slack לא אישר את הפעולה (${error.code}).`;
   }
+  if (error instanceof UserError && error.message === 'PROJECT_MISSING') return 'את לא בצוות של הפרויקט הזה, או שהוא נסגר ב-Slack.';
+  if (error instanceof UserError && error.message === 'PROJECT_EXISTS') return 'כבר יש לך פרויקט בשם הזה. אפשר לבחור שם אחר.';
+  if (error instanceof UserError && error.message.startsWith('The project name is too long')) return 'שם הפרויקט ארוך מדי. עד 50 תווים.';
+  if (error instanceof UserError && error.message.startsWith('The project needs a name')) return 'צריך לכתוב שם לפרויקט.';
   if (error instanceof UserError && error.message === 'CLAUDE_MISSING') return 'לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.';
   if (error instanceof UserError && error.message.startsWith('Slack could not be reached')) return 'אין כרגע גישה ל-Slack. בדקי את החיבור לאינטרנט או את הסינון.';
   return `הפעולה לא הושלמה. פרטים לתמיכה: ${error instanceof Error ? error.message : 'לא ידוע'}`;
@@ -124,10 +131,13 @@ export class Panel {
     if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };
     const message = this.message;
     this.message = null;
-    if (action === '') return { html: pages.homePage(this.links, settings, await this.projectStates(), message) };
+    if (action === '') return { html: pages.homePage(this.links, settings, await this.projectStates(settings), message) };
+    if (action === 'ask') return { html: pages.askPage(this.links, await this.others(settings, [])) };
     if (action !== 'project') return {};
     const project = await this.project(id);
-    if (part === 'ask') return { html: pages.askPage(this.links, project, await this.others(settings, [])) };
+    if (part === 'connect') {
+      return { html: pages.connectPage(this.links, project, await this.parts.conversations(), this.parts.links(settings), message) };
+    }
     const roster = this.parts.roster(settings, project);
     const members = await roster.refresh();
     if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
@@ -145,18 +155,23 @@ export class Panel {
       return { html: pages.byePage(this.links) };
     }
     const settings = this.parts.settings();
-    if (action !== 'project' || !settings) return {};
+    if (!settings) return {};
+    if (action === 'open') return this.open(settings, form.get('name') ?? '');
+    if (action === 'ask') {
+      await this.ask(form.get('person') ?? '', newProject(form.get('name') ?? '').name);
+      return { goTo: '', message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן.' };
+    }
+    if (action !== 'project') return {};
     const project = await this.project(id);
     const roster = this.parts.roster(settings, project);
     const team = `project/${encodeURIComponent(id)}`;
     const person = form.get('person') ?? '';
     switch (part) {
-      case 'open':
-        await roster.open();
-        return { goTo: team, message: 'הצוות נפתח ואת ראש הצוות. עכשיו אפשר לצרף בנות.' };
-      case 'ask':
-        await this.ask(project, person);
-        return { goTo: '', message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן עם הצוות.' };
+      case 'connect': {
+        const all = (kind: string) => ({ conversations: form.getAll(`${kind}-conversation`), folders: form.getAll(`${kind}-folder`) });
+        this.parts.links(settings).choose(project, all('chosen'), all('offered'));
+        return { goTo: team, message: 'הבחירה נשמרה. שיחות שכבר היו פתוחות לפני התקנת התוסף צריך לסגור ולפתוח שוב.' };
+      }
       case 'add': {
         for (const chosen of form.getAll('person')) await roster.invite(chosen);
         return { goTo: team, message: form.has('person') ? 'הצירוף הושלם.' : 'לא נבחר אף אחד.' };
@@ -187,21 +202,30 @@ export class Panel {
     return { goTo: '', message: 'ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות.' };
   }
 
-  private async ask(project: Project, person: string): Promise<void> {
+  private async open(settings: Settings, name: string): Promise<Step> {
+    const project = newProject(name);
+    await this.parts.roster(settings, project).open();
+    return { goTo: `project/${project.id}/connect`, message: 'הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו.' };
+  }
+
+  private async ask(person: string, projectName: string): Promise<void> {
     const chat = this.parts.chat();
-    const text = addLabel('אשמח להצטרף לצוות של הפרויקט. אפשר לצרף אותי בחלון "הצוות שלי".', 'message', project.name);
-    await chat.post(await chat.openDirect([person]), { text, details: { v: 1, kind: 'message', project: project.id } });
+    const text = addLabel('אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון "הצוות שלי".', 'message', projectName);
+    await chat.post(await chat.openDirect([person]), { text, details: { v: 1, kind: 'message', project: 'request' } });
   }
 
   private async project(id: string): Promise<Project> {
-    const found = (await this.parts.projects()).find((p) => p.id === id);
-    if (!found) throw new UserError('This project is not open in Claude Code on this computer.');
+    const found = projectsIn(await this.parts.chat().myChannels()).find((p) => p.id === id);
+    if (!found) throw new UserError('PROJECT_MISSING');
     return found;
   }
 
-  private async projectStates(): Promise<pages.ProjectState[]> {
-    const [projects, channels] = await Promise.all([this.parts.projects(), this.parts.chat().myChannels()]);
-    return projects.map((project) => ({ project, isInTeam: channelOf(channels, project.id) !== null }));
+  private async projectStates(settings: Settings): Promise<pages.ProjectState[]> {
+    const links = this.parts.links(settings);
+    return projectsIn(await this.parts.chat().myChannels()).map((project) => {
+      const { conversations, folders } = links.chosenFor(project);
+      return { project, conversations: conversations.length, folders: folders.length };
+    });
   }
 
   private async others({ user }: Settings, members: string[]) {

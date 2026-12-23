@@ -71,47 +71,28 @@ begin
   Result := Node;
 end;
 
-{ Looks in the usual folder too, because a program installed a moment ago is not in our search path yet. }
-function Find(Name, UsualFolder: String): String;
-begin
-  Result := FileSearch(Name, GetEnv('PATH') + ';' + ExpandConstant(UsualFolder));
-end;
-
 function IsNodeReady: Boolean;
 var
   Code: Integer;
 begin
-  Node := Find('node.exe', '{commonpf64}\nodejs');
+  { The usual folder too, because a program installed a moment ago is not in our search path yet. }
+  Node := FileSearch('node.exe', GetEnv('PATH') + ';' + ExpandConstant('{commonpf64}\nodejs'));
   Result := (Node <> '') and Exec(Node, '-e "const [a,b]=process.versions.node.split(''.'').map(Number);process.exit(a>22||(a===22&&b>=19)?0:1)"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-function IsReady(Name: String): Boolean;
-begin
-  if Name = 'Node.js' then
-    Result := IsNodeReady
-  else
-    Result := Find('git.exe', '{commonpf64}\Git\cmd') <> '';
-end;
-
-{ Waits until a needed program is installed. Returns False when the person gives up. }
-function Require(Name, Purpose, Address: String): Boolean;
+{ Waits until Node.js is installed. Ends when the person gives up. }
+function InitializeSetup: Boolean;
 var
   Code: Integer;
 begin
-  Result := IsReady(Name);
+  Result := IsNodeReady;
   while not Result do
   begin
-    case SuppressibleTaskDialogMsgBox('חסרה תוכנה אחת: ' + Name, Purpose + #13#10#13#10 + 'אחרי שמתקינים אותה, חוזרים לכאן ולוחצים "כבר התקנתי".',
+    case SuppressibleTaskDialogMsgBox('חסרה תוכנה אחת: Node.js', 'התוסף צריך את Node.js בגרסה 22.19 ומעלה. זו התקנה רגילה, פעם אחת.' + #13#10#13#10 + 'אחרי שמתקינים אותה, חוזרים לכאן ולוחצים "כבר התקנתי".',
       mbInformation, MB_YESNOCANCEL, ['פתיחת דף ההורדה', 'כבר התקנתי'], 0, IDCANCEL) of
-      IDYES: ShellExec('open', Address, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+      IDYES: ShellExec('open', 'https://nodejs.org/en/download', '', '', SW_SHOWNORMAL, ewNoWait, Code);
       IDCANCEL: Exit;
     end;
-    Result := IsReady(Name);
+    Result := IsNodeReady;
   end;
-end;
-
-function InitializeSetup: Boolean;
-begin
-  Result := Require('Node.js', 'התוסף צריך את Node.js בגרסה 22.19 ומעלה. זו התקנה רגילה, פעם אחת.', 'https://nodejs.org/en/download')
-    and Require('Git', 'התוסף מזהה את הפרויקט המשותף בעזרת Git. זו התקנה רגילה, פעם אחת.', 'https://git-scm.com/download/win');
 end;

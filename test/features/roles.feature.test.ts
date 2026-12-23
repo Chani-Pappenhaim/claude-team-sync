@@ -27,27 +27,27 @@ describe('Feature: the project channel', () => {
   it('Given a new project, When it is opened, Then the channel is private and its opener leads', async () => {
     expect(team.slack.callsTo('conversations.create')[0]!.params).toEqual({ name: 'team-app', is_private: 'true' });
     expect(roles(team.sara.roster.known())).toEqual(['ULEA']);
-    expect(team.slack.channel.purpose.value).not.toContain('github.com');
+    expect(team.slack.channel.purpose.value).toBe(`team-sync [${project.id}] "app"`);
   });
 
   it('Given an existing channel, When a member opens one again, Then it is refused', async () => {
-    await expect(team.rachel.roster.open()).rejects.toThrow('already has a team channel');
+    await expect(team.rachel.roster.open()).rejects.toThrow('PROJECT_EXISTS');
   });
 
-  it('Given another project with the same name, When it is opened, Then it gets its own channel', async () => {
-    const other = computerOf(team.site, 'ULEA', { id: 'github.com/other/app', name: 'app' });
+  it('Given a project of a team she is not in, When she opens one with the same name, Then it gets its own channel', async () => {
+    const other = computerOf(team.site, 'UNOA', { id: 'c3'.repeat(12), name: 'app' });
     await other.roster.open();
     expect(await other.roster.channelId()).not.toBe(team.slack.channel.id);
     expect(team.slack.conversations.at(-1)!.name).toMatch(/^team-app-\d{4}$/);
   });
 
   it('Given a person outside the channel, When she tries to use it, Then she learns how to get in', async () => {
-    await expect(computerOf(team.site, 'UNOA').messenger.send('message', ['all'], 'x')).rejects.toThrow('ask her to add you');
+    await expect(computerOf(team.site, 'UNOA').messenger.send('message', ['all'], 'x')).rejects.toThrow('Ask the team lead to add you');
   });
 
   it('Given a look-alike channel, When refreshing, Then the known channel stays, and newcomers get the oldest', async () => {
     const fake = team.slack.addConversation('private_channel', 'x', 'URACHEL', ['URACHEL', 'USARA']);
-    fake.purpose = { value: describeChannel(project.id, []), creator: 'URACHEL' };
+    fake.purpose = { value: describeChannel(project, []), creator: 'URACHEL' };
     fake.created = 0;
     await team.sara.roster.refresh();
     expect(await team.sara.roster.channelId()).toBe(team.slack.channel.id);
@@ -92,7 +92,7 @@ describe('Feature: team roles', () => {
   });
 
   it('Given a member who edits the channel description, When refreshing, Then she does not become a lead', async () => {
-    await team.rachel.chat.setPurpose(team.slack.channel.id, describeChannel(project.id, ['URACHEL']));
+    await team.rachel.chat.setPurpose(team.slack.channel.id, describeChannel(project, ['URACHEL']));
     expect(roles(await team.sara.roster.refresh())).toEqual(['ULEA']);
   });
 
@@ -123,7 +123,7 @@ describe('Feature: team roles', () => {
     expect(team.slack.channel.purpose.value).not.toContain('USARA');
     expect(await received(team.lea)).toMatchObject([{ authorName: 'USARA', text: 'שלום' }]);
     await expect(team.sara.messenger.send('message', ['all'], 'x')).rejects.toThrow();
-    await expect(team.sara.roster.refresh()).rejects.toThrow('not in a Slack channel');
+    await expect(team.sara.roster.refresh()).rejects.toThrow('not in the team of this project');
     expect(team.sara.roster.known()).toEqual([]);
   });
 

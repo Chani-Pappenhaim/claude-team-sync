@@ -4,9 +4,9 @@ import { RETURN_PORT } from '../adapters/slack-app.ts';
 import { openWindowsBrowser } from '../adapters/slack-sign-in.ts';
 import { defaultFolder } from '../adapters/file-store.ts';
 import { ClaudeInstaller } from '../panel/installer.ts';
-import { knownProjects } from '../panel/projects.ts';
+import { knownConversations } from '../panel/conversations.ts';
 import { Panel } from '../panel/server.ts';
-import { leaveSlack, local, openChat, openProject, readSettings, remember, site, testBrowser } from './compose.ts';
+import { leaveSlack, linksOf, local, openChat, openProject, readSettings, remember, site, testBrowser } from './compose.ts';
 
 const IDLE_MS = 20 * 60_000;
 const RECORD = 'panel';
@@ -37,7 +37,8 @@ async function uninstall(): Promise<void> {
 async function serve(): Promise<void> {
   const panel = new Panel({
     site,
-    projects: () => knownProjects(),
+    conversations: () => knownConversations(),
+    links: linksOf,
     settings: readSettings,
     remember,
     leave: leaveSlack,

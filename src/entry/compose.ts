@@ -1,11 +1,11 @@
 import { FileStore } from '../adapters/file-store.ts';
-import { detectProject } from '../adapters/git.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
 import { SlackSession, type Connection } from '../adapters/slack-session.ts';
 import { signInToSlack } from '../adapters/slack-sign-in.ts';
 import { windowsVault } from '../adapters/windows-vault.ts';
 import { Inbox } from '../app/inbox.ts';
+import { ConversationLinks, type Conversation } from '../app/links.ts';
 import { Messenger } from '../app/messenger.ts';
 import type { Project, Settings } from '../app/ports.ts';
 import { Roster } from '../app/roster.ts';
@@ -29,7 +29,27 @@ async function approveInTest(address: string): Promise<void> {
 
 export const testBrowser = testSite && { port: Number(process.env.TEAM_SYNC_TEST_PORT), openBrowser: (address: string) => void approveInTest(address) };
 
-export const projectFolder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const folder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+
+interface Running {
+  id: string;
+  at: number;
+}
+
+/** Notes which conversation a running Claude Code shows, because clearing one starts another in the same program. */
+export function noteConversation(id: string): void {
+  local.write(`running/${process.ppid}`, { id, at: Date.now() } satisfies Running);
+  local.prune('running');
+}
+
+/** The conversation that started this program. */
+export function currentConversation(): Conversation {
+  const startedAt = Date.now() - process.uptime() * 1000;
+  const noted = local.read<Running>(`running/${process.ppid}`);
+  return { id: noted && noted.at > startedAt ? noted.id : (process.env.CLAUDE_CODE_SESSION_ID ?? null), folder: folder() };
+}
+
+export const linksOf = ({ workspace }: Settings) => new ConversationLinks(local, workspace);
 
 export const openChat = (timeoutMs?: number) => new SlackChat({ session, local, site, ...(timeoutMs && { timeoutMs }) });
 
@@ -46,13 +66,13 @@ export async function remember(connection: Connection, windowsNotifications = fa
 }
 
 /** Opens the join page and remembers the connection once the person approves. */
-export function joinTeam(folder: string, windowsNotifications: boolean) {
+export function joinTeam(windowsNotifications: boolean) {
   return signInToSlack({
     site,
     ...testBrowser,
     complete: async (connection) => {
       const { name, workspaceName } = await remember(connection, windowsNotifications);
-      const team = (await openTeam(folder))!;
+      const team = (await openTeam(currentConversation()))!;
       const isInChannel = await (team.channel?.roster.refresh() ?? Promise.reject(new UserError(''))).then(() => true, () => false);
       return { name, workspaceName, projectName: team.channel?.project.name ?? null, isInChannel };
     },
@@ -69,7 +89,7 @@ export async function leaveSlack(): Promise<{ isEndedInSlack: boolean }> {
 
 export interface Team {
   settings: Settings;
-  /** Null when the folder is not a project shared through git. */
+  /** Null when the conversation is not connected to a shared project. */
   channel: ProjectTeam | null;
 }
 
@@ -87,10 +107,10 @@ export function openProject(settings: Settings, project: Project, timeoutMs?: nu
   return { project, roster, messenger, inbox: new Inbox({ messenger, local, settings, project }) };
 }
 
-/** Connects the parts for one project folder, or returns null before setup. */
-export async function openTeam(folder: string, timeoutMs?: number): Promise<Team | null> {
+/** Connects the parts for one conversation, or returns null before setup. */
+export async function openTeam(conversation: Conversation, timeoutMs?: number): Promise<Team | null> {
   const settings = readSettings();
   if (!settings) return null;
-  const project = await detectProject(folder);
+  const project = linksOf(settings).projectOf(conversation);
   return { settings, channel: project && openProject(settings, project, timeoutMs) };
 }

@@ -1,20 +1,24 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { UserError } from '../core/errors.ts';
-import { joinTeam, leaveSlack, openTeam, projectFolder, type Team } from './compose.ts';
+import { newProject, projectsIn } from '../core/channel.ts';
+import { currentConversation, joinTeam, leaveSlack, linksOf, openChat, openProject, openTeam, type Team } from './compose.ts';
 import { describeMessage } from './present.ts';
 
 const SETUP_FIRST = 'Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.';
 
+const CONNECT_FIRST =
+  'This conversation is not connected to a shared project. The user can choose in the window "הצוות שלי" (a shortcut on the desktop), or tell you the project and you call connect_conversation.';
+
 async function team(): Promise<Team> {
-  const opened = await openTeam(projectFolder());
+  const opened = await openTeam(currentConversation());
   if (!opened) throw new UserError(SETUP_FIRST);
   return opened;
 }
 
 async function channel() {
   const opened = await team();
-  if (!opened.channel) throw new UserError('This folder is not a git project with a remote address, so there is no team channel for it.');
+  if (!opened.channel) throw new UserError(CONNECT_FIRST);
   return opened.channel;
 }
 
@@ -23,7 +27,7 @@ async function answer(work: () => Promise<unknown>) {
   try {
     return { content: [{ type: 'text' as const, text: JSON.stringify(await work(), null, 1) }] };
   } catch (error) {
-    const reason = error instanceof UserError ? error.message : `Unexpected problem: ${error instanceof Error ? error.message : 'unknown'}`;
+    const reason = error instanceof UserError ? (error.message === 'PROJECT_EXISTS' ? 'The user already has a shared project with this name.' : error.message) : `Unexpected problem: ${error instanceof Error ? error.message : 'unknown'}`;
     return { isError: true, content: [{ type: 'text' as const, text: reason }] };
   }
 }
@@ -45,9 +49,9 @@ export function registerTools(server: McpServer): void {
     },
     ({ windowsNotifications }) =>
       answer(async () => {
-        const { name, workspaceName, projectName, isInChannel } = await joinTeam(projectFolder(), windowsNotifications);
-        const next = isInChannel ? 'Ready.' : 'The project has no channel that includes this person. Usually the team lead adds them with add_member. Only if they are the one starting the team, offer open_project_channel.';
-        return { connectedAs: name, workspace: workspaceName, project: projectName, next: projectName ? next : 'Open Claude Code in the folder of a shared project.' };
+        const { name, workspaceName, projectName, isInChannel } = await joinTeam(windowsNotifications);
+        const next = isInChannel ? 'Ready.' : 'Ask the team lead to add this person again.';
+        return { connectedAs: name, workspace: workspaceName, project: projectName, next: projectName ? next : CONNECT_FIRST };
       }),
   );
 
@@ -58,17 +62,36 @@ export function registerTools(server: McpServer): void {
   );
 
   server.registerTool(
-    'open_project_channel',
+    'open_project',
     {
       description:
-        'Open the private Slack channel of this project, which makes the user its team lead. Once per project. Confirm first that no teammate has already opened one.',
-      inputSchema: z.object({}),
+        'Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.',
+      inputSchema: z.object({ name: z.string().describe('The name teammates will see') }),
     },
-    () =>
+    ({ name }) =>
       answer(async () => {
-        const { roster } = await channel();
-        await roster.open();
-        return { opened: true, next: 'Add teammates with add_member.' };
+        const { settings } = await team();
+        const project = newProject(name);
+        await openProject(settings, project).roster.open();
+        linksOf(settings).connect(project, currentConversation());
+        return { opened: project.name, next: 'Add teammates with add_member.' };
+      }),
+  );
+
+  server.registerTool(
+    'connect_conversation',
+    {
+      description: 'Connect this conversation to a shared project the user is in, so that it receives and sends its messages. Only when the user asks.',
+      inputSchema: z.object({ project: z.string().describe('The name of the shared project') }),
+    },
+    ({ project: wanted }) =>
+      answer(async () => {
+        const { settings } = await team();
+        const mine = projectsIn(await openChat().myChannels());
+        const project = mine.find((p) => p.name.toLowerCase() === wanted.trim().toLowerCase());
+        if (!project) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((p) => p.name).join(', ') || 'none yet'}.`);
+        linksOf(settings).connect(project, currentConversation());
+        return { connectedTo: project.name };
       }),
   );
 
@@ -195,7 +218,7 @@ export function registerTools(server: McpServer): void {
     ({ person }) =>
       answer(async () => ({
         added: (await (await channel()).roster.invite(person)).name,
-        next: 'They install the plugin, open the project in Claude Code and ask to join the team.',
+        next: 'She connects her own conversations to the project in the window "הצוות שלי".',
       })),
   );
 

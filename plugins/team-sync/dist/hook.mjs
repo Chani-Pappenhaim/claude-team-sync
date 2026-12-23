@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { _enum, object, openTeam, projectFolder, string } from "./compose-f1fb080e.mjs";
+import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-4969027f.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
@@ -12,7 +12,6 @@ const inputSchema = object({
 		"UserPromptSubmit",
 		"PostToolUse"
 	]),
-	cwd: string().optional(),
 	agent_id: string().optional()
 });
 /** Updates the local copy, giving up quietly when the network is slow or absent. */
@@ -29,7 +28,11 @@ async function refresh({ channel }, event) {
 }
 async function run(input) {
 	if (input.agent_id) return null;
-	const team = await openTeam(process.env.CLAUDE_PROJECT_DIR ? projectFolder() : input.cwd ?? projectFolder(), NETWORK_BUDGET_MS);
+	if (input.hook_event_name === "SessionStart") noteConversation(input.session_id);
+	const team = await openTeam({
+		...currentConversation(),
+		id: input.session_id
+	}, NETWORK_BUDGET_MS);
 	if (!team?.channel) return null;
 	await refresh(team, input.hook_event_name);
 	const { inbox, project, roster } = team.channel;

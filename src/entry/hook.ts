@@ -1,6 +1,6 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
-import { openTeam, projectFolder, type Team } from './compose.ts';
+import { currentConversation, noteConversation, openTeam, type Team } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
 
 const NETWORK_BUDGET_MS = 6000;
@@ -10,7 +10,6 @@ const RECENT_MS = 10_000;
 const inputSchema = z.object({
   session_id: z.string(),
   hook_event_name: z.enum(['SessionStart', 'UserPromptSubmit', 'PostToolUse']),
-  cwd: z.string().optional(),
   agent_id: z.string().optional(),
 });
 type HookInput = z.infer<typeof inputSchema>;
@@ -24,7 +23,8 @@ async function refresh({ channel }: Team, event: HookInput['hook_event_name']): 
 
 async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
-  const team = await openTeam(process.env.CLAUDE_PROJECT_DIR ? projectFolder() : (input.cwd ?? projectFolder()), NETWORK_BUDGET_MS);
+  if (input.hook_event_name === 'SessionStart') noteConversation(input.session_id);
+  const team = await openTeam({ ...currentConversation(), id: input.session_id }, NETWORK_BUDGET_MS);
   if (!team?.channel) return null;
   await refresh(team, input.hook_event_name);
   const { inbox, project, roster } = team.channel;

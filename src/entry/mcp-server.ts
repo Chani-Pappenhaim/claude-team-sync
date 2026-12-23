@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { showToast } from '../adapters/toast.ts';
 import { Watcher } from '../app/watcher.ts';
-import { local, openTeam, projectFolder } from './compose.ts';
+import { currentConversation, local, openTeam } from './compose.ts';
 import { announcement } from './present.ts';
 import { registerTools } from './tools.ts';
 
@@ -16,8 +16,8 @@ async function watch(): Promise<never> {
   for (;;) {
     let pause = CHECK_EVERY_MS;
     try {
-      const team = await openTeam(projectFolder());
-      const identity = team?.channel ? JSON.stringify(team.settings) : '';
+      const team = await openTeam(currentConversation());
+      const identity = team?.channel ? JSON.stringify([team.settings, team.channel.project]) : '';
       if (team?.channel && watched !== identity) {
         const { messenger, inbox, project } = team.channel;
         const { user, windowsNotifications } = team.settings;
@@ -37,7 +37,7 @@ async function watch(): Promise<never> {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'team-sync', version: '0.2.0' });
+  const server = new McpServer({ name: 'team-sync', version: '0.3.0' });
   registerTools(server);
   return server;
 });

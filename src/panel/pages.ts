@@ -1,6 +1,10 @@
 import { escape, page } from '../adapters/join-pages.ts';
+import type { ConversationLinks } from '../app/links.ts';
 import type { Project, Settings } from '../app/ports.ts';
 import type { Member, Person } from '../core/team.ts';
+import type { ConversationFolder } from './conversations.ts';
+
+const OFFERED_PER_FOLDER = 15;
 
 /** Every address starts with the panel's private key. */
 export interface Links {
@@ -9,7 +13,7 @@ export interface Links {
 
 const inProject = ({ base }: Links, { id }: Project, action = '') => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
 const form = (action: string, content: string) => `<form method="post" action="${escape(action)}">${content}</form>`;
-const back = ({ base }: Links) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים שלי</a></p>`;
+const back = ({ base }: Links) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים</a></p>`;
 const note = (text: string | null) => (text ? `<p class="note" role="status">${escape(text)}</p>` : '');
 const name = (text: string) => `<bdi>${escape(text)}</bdi>`;
 
@@ -29,26 +33,61 @@ export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
 
 export interface ProjectState {
   project: Project;
-  isInTeam: boolean;
+  /** How many conversations and whole folders of this person are connected. */
+  conversations: number;
+  folders: number;
 }
 
+function connected({ conversations, folders }: ProjectState): string {
+  const parts = [
+    ...(conversations > 0 ? [conversations === 1 ? 'שיחה אחת' : `${conversations} שיחות`] : []),
+    ...(folders > 0 ? [folders === 1 ? 'תיקייה אחת' : `${folders} תיקיות`] : []),
+  ];
+  return parts.length > 0 ? `מחוברות אצלך: ${parts.join(folders === 1 ? ' ו' : ' ו-')}` : 'עוד לא חיברת שיחות';
+}
+
+const projectName = (label: string) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
+
 export function homePage(links: Links, settings: Settings, projects: ProjectState[], message: string | null): string {
-  const row = ({ project, isInTeam }: ProjectState) => `<li><div class="row"><strong>${name(project.name)}</strong>${
-    isInTeam ? `<a class="quiet" href="${inProject(links, project)}">הצוות</a>` : ''}</div>${
-    isInTeam ? '' : `<div class="actions"><a class="quiet" href="${inProject(links, project, 'ask')}">בקשה להצטרף</a>${
-      form(inProject(links, project, 'open'), '<button class="quiet">פתיחת צוות חדש</button>')}</div>`}</li>`;
+  const row = (state: ProjectState) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
+    <div class="actions"><a class="quiet" href="${inProject(links, state.project, 'connect')}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
   const list = projects.length > 0
     ? `<ul class="rows">${projects.map(row).join('')}</ul>`
-    : '<p>עוד אין כאן פרויקטים. אחרי שתפתחי בקלוד קוד פרויקט שמחובר ל-Git, הוא יופיע כאן.</p>';
-  return page('הפרויקטים שלי', `${note(message)}
+    : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
+  return page('הפרויקטים המשותפים', `${note(message)}
   <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
   ${list}
+  <details class="group"${projects.length === 0 ? ' open' : ''}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
+  <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
+  <p class="group"><a class="quiet" href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
   <details class="soft"><summary>התנתקות</summary><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</details>`);
 }
 
-export function askPage(links: Links, project: Project, list: Person[]): string {
-  return page('בקשה להצטרף', `<p>מי ראש הצוות של ${name(project.name)}? תישלח אליה הודעה ב-Slack עם בקשה לצרף אותך.</p>
-  ${list.length > 0 ? form(inProject(links, project, 'ask'), `${people(list, 'radio')}<button class="button">שליחת בקשה</button>`) : '<p>אין עוד בנות בסביבת העבודה הזאת.</p>'}${back(links)}`);
+export function askPage(links: Links, list: Person[]): string {
+  return page('בקשה להצטרף', `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
+  ${list.length > 0 ? form(`${links.base}/ask`, `${projectName('לאיזה פרויקט?')}<p>מי ראש הצוות?</p>${people(list, 'radio')}<button class="button">שליחת בקשה</button>`) : '<p>אין עוד בנות בסביבת העבודה הזאת.</p>'}${back(links)}`);
+}
+
+/** Lets the person choose which of her own conversations belong to the project. */
+export function connectPage(links: Links, project: Project, folders: ConversationFolder[], chosen: ConversationLinks, message: string | null): string {
+  const isOurs = (linked: Project | null) => linked?.id === project.id;
+  const elsewhere = (linked: Project | null) => (linked && !isOurs(linked) ? ` <small>(עכשיו ב-${name(linked.name)})</small>` : '');
+  const choice = (kind: 'conversation' | 'folder', value: string, label: string, linked: Project | null) =>
+    `<label${kind === 'folder' ? ' class="all"' : ''}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? ' checked' : ''}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
+  const group = ({ folder, conversations }: ConversationFolder, at: number) => {
+    const ofFolder = chosen.projectOfFolder(folder);
+    const offered = conversations.filter((c, i) => i < OFFERED_PER_FOLDER || isOurs(chosen.projectOfConversation(c.id)));
+    const isOpen = at === 0 || isOurs(ofFolder) || offered.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+    const title = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
+    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${name(title)}</strong> <small>${name(folder)}</small></summary><fieldset class="people">${
+      choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofFolder)}${
+      offered.map((c) => choice('conversation', c.id, name(c.title), chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
+  };
+  const list = folders.length > 0
+    ? form(inProject(links, project, 'connect'), `${folders.map(group).join('')}<button class="button">שמירה</button>`)
+    : '<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>';
+  return page('חיבור שיחות', `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
+  ${list}<p class="soft">הרשימה נשארת במחשב שלך. הבנות האחרות לא רואות את שמות השיחות והתיקיות.</p>${back(links)}`);
 }
 
 export interface TeamState {
@@ -70,8 +109,9 @@ export function teamPage(links: Links, { project, members, user, opener }: TeamS
   };
   const row = (m: Member) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? 'ראש צוות' : ''}</span></div>${manage(m)}</li>`;
   return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join('')}</ul>
+  <p><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a></p>
   ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
-  <p class="soft">כדי לכתוב לצוות, פותחים שיחה חדשה בקלוד קוד בפרויקט הזה ומבקשים, למשל: "תעדכני את כולן שסיימתי".</p>${back(links)}`);
+  <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי".</p>${back(links)}`);
 }
 
 export function addPage(links: Links, project: Project, list: Person[]): string {

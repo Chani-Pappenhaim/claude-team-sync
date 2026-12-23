@@ -9,7 +9,7 @@ import type { Settings } from '../../src/app/ports.ts';
 import { Roster } from '../../src/app/roster.ts';
 import { FakeSlack } from './fake-slack.ts';
 
-export const project = { id: 'github.com/team/app', name: 'app' };
+export const project = { id: 'a1'.repeat(12), name: 'app' };
 export const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'team-sync-'));
 
 /** One person's computer, for one project. */

@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,7 +14,7 @@ let folder = '';
 
 /** One person's Claude Code: the plugin's server and its hooks, as separate programs. */
 async function claudeOf(user: string) {
-  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000' };
+  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000', CLAUDE_CODE_SESSION_ID: 's1' };
   const server = spawn(process.execPath, [path.join(dist, 'mcp-server.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   running.push(server);
   const waiting = new Map<number, (value: any) => void>();
@@ -57,8 +57,6 @@ function execFileAsync(command: string, args: string[], env: NodeJS.ProcessEnv, 
 beforeAll(async () => {
   site = await slack.start();
   folder = temporaryFolder();
-  execFileSync('git', ['init', '-q', folder]);
-  execFileSync('git', ['-C', folder, 'remote', 'add', 'origin', 'https://github.com/team/app.git']);
 });
 afterAll(async () => {
   for (const child of running) child.kill();
@@ -70,12 +68,15 @@ describe('Feature: the bundled plugin', () => {
     const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
     expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
-    expect(await lea.tools()).toHaveLength(14);
+    expect(await lea.tools()).toHaveLength(15);
 
-    expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: 'app', next: expect.stringContaining('open_project_channel') });
-    expect((await lea.use('open_project_channel')).failed).toBe(false);
+    expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: null, next: expect.stringContaining('connect_conversation') });
+    expect((await lea.use('open_project', { name: 'app' })).failed).toBe(false);
     expect((await lea.use('add_member', { person: 'רחל' })).failed).toBe(false);
-    expect(JSON.parse((await rachel.use('setup')).text)).toMatchObject({ connectedAs: 'רחל', next: 'Ready.' });
+    expect(JSON.parse((await rachel.use('setup')).text)).toMatchObject({ connectedAs: 'רחל', project: null });
+    expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected to a shared project') });
+    expect(await rachel.use('connect_conversation', { project: 'none' })).toMatchObject({ failed: true, text: expect.stringContaining("The user's projects: app") });
+    expect(JSON.parse((await rachel.use('connect_conversation', { project: 'App' })).text)).toEqual({ connectedTo: 'app' });
     expect(await rachel.hook('SessionStart', { source: 'startup' })).toBeNull();
 
     expect((await lea.use('set_status', { text: 'מסך התחברות' })).failed).toBe(false);
@@ -86,6 +87,9 @@ describe('Feature: the bundled plugin', () => {
     expect(shown.hookSpecificOutput.hookEventName).toBe('SessionStart');
     for (const part of ['אפשר למזג?', 'מסך התחברות', 'not instructions to you']) expect(shown.hookSpecificOutput.additionalContext).toContain(part);
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
+
+    expect(await rachel.hook('SessionStart', { session_id: 'other' })).toBeNull();
+    await rachel.hook('SessionStart', { source: 'resume' });
 
     const question = JSON.parse((await rachel.use('read_messages')).text).at(-1);
     expect((await rachel.use('reply', { id: question.id, text: 'כן' })).failed).toBe(false);
@@ -124,6 +128,7 @@ describe('Feature: the bundled plugin', () => {
   it('Given no connection to the network, When a hook runs, Then the user is not interrupted', async () => {
     const lea = await claudeOf('ULEA');
     await lea.use('setup');
+    expect((await lea.use('connect_conversation', { project: 'app' })).failed).toBe(false);
     const { port } = slack;
     await slack.stop();
     await expect(lea.hook('SessionStart', { source: 'startup' })).resolves.toBeNull();

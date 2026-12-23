@@ -5989,35 +5989,6 @@ var FileStore = class FileStore {
 		return target;
 	}
 };
-// src/adapters/git.ts
-function git(args) {
-	return new Promise((resolve) => {
-		execFile("git", args, {
-			timeout: 1e4,
-			windowsHide: true
-		}, (error, output) => resolve(error ? null : output));
-	});
-}
-/** Gives every form of a remote address the same project id, without any credentials in it. */
-function projectIdOf(remote) {
-	const address = remote.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
-	const match = /^[a-z+]+:\/\/(?:[^@/]*@)?([^/:]+)(?::\d+)?\/+(.+)$/i.exec(address) ?? /^(?:[^@/\\]+@)?([^:/\\]{2,}):\/*(.+)$/.exec(address);
-	return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
-}
-/** Recognizes the project of a folder by its shared remote, or returns null when it has none. */
-async function detectProject(folder) {
-	const id = projectIdOf(await git([
-		"-C",
-		folder,
-		"config",
-		"--get",
-		"remote.origin.url"
-	]) ?? "");
-	return id ? {
-		id,
-		name: id.split("/").at(-1)
-	} : null;
-}
 // src/adapters/certificates.ts
 let isReady = false;
 /** Accepts certificates installed in the operating system, as content filters need. */
@@ -6489,6 +6460,12 @@ const STYLE = `
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
   .people label { display: flex; gap: 10px; align-items: center; padding: 9px 4px; cursor: pointer; }
   .people input { width: 18px; height: 18px; accent-color: var(--main); }
+  .people .all { border-bottom: 1px solid var(--line); }
+  .people small { color: var(--soft); }
+  .field { display: block; margin: 0 0 12px; }
+  .field input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
+  .group { border-top: 1px solid var(--line); padding: 10px 0; margin: 0; }
+  .group > summary { overflow-wrap: anywhere; }
   .note { padding: 12px 16px; border: 1px solid var(--main); border-radius: 10px; margin: 0 0 16px; }
   form { margin: 0; }
   summary { cursor: pointer; }
@@ -6509,7 +6486,7 @@ const joinPage = (address) => page("הצטרפות לצוות", `
   <p class="soft">ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
 function welcomePage({ name, workspaceName, projectName, isInChannel }) {
 	const project = projectName && `<bdi>${escape(projectName)}</bdi>`;
-	const next = !project ? "<p>כדי לדבר עם הצוות, פותחים את קלוד קוד בתיקייה של הפרויקט המשותף.</p>" : isInChannel ? `<p>את כבר בצוות של ${project}. אפשר לחזור לקלוד ולכתוב למשל:</p><p class="say">מי עובדת על מה?</p>` : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p><p class="soft">ראש הצוות בפרויקט הזה היא את? כתבי לקלוד: "תפתח ערוץ לצוות".</p>`;
+	const next = !project ? "<p>נשאר לחבר את השיחות שלך לפרויקט של הצוות. עושים את זה בחלון \"הצוות שלי\", מקיצור הדרך בשולחן העבודה.</p>" : isInChannel ? `<p>את כבר בצוות של ${project}. אפשר לחזור לקלוד ולכתוב למשל:</p><p class="say">מי עובדת על מה?</p>` : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p>`;
 	const content = `<p>התחברת לסביבת העבודה <bdi>${escape(workspaceName)}</bdi>.</p>${next}<p class="soft">אפשר לסגור את החלון.</p>`;
 	return page("ברוכה הבאה", content, `ברוכה הבאה, <bdi>${escape(name)}</bdi>`);
 }
@@ -6702,6 +6679,72 @@ var Inbox = class {
 		return {
 			statuses: [...latestStatus.values()].filter((m) => m.text && Date.parse(m.sentAt) > oldest),
 			notices: messages.filter((m) => m.kind === "notice").slice(-3)
+		};
+	}
+};
+// src/app/links.ts
+const WORKTREE = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
+/** Gives every spelling of a folder one form. A work copy that Claude made counts as its original folder. */
+function folderKey(folder) {
+	const full = path.resolve(folder).replace(WORKTREE, "");
+	return process.platform === "win32" ? full.toLowerCase() : full;
+}
+/** Remembers, on this computer only, which conversations belong to which shared project. */
+var ConversationLinks = class {
+	local;
+	name;
+	constructor(local, workspace) {
+		this.local = local;
+		this.name = `links/${workspace}`;
+	}
+	/** A choice made for the conversation itself wins over one made for its folder. */
+	projectOf({ id, folder }) {
+		const { conversations, folders } = this.saved();
+		return id && conversations[id] || folders[folderKey(folder)] || null;
+	}
+	/** The project chosen for a whole folder, with its future conversations. */
+	projectOfFolder(folder) {
+		return this.saved().folders[folderKey(folder)] ?? null;
+	}
+	projectOfConversation(id) {
+		return this.saved().conversations[id] ?? null;
+	}
+	chosenFor(project) {
+		const of = (links) => Object.keys(links).filter((key) => links[key].id === project.id);
+		const { conversations, folders } = this.saved();
+		return {
+			conversations: of(conversations),
+			folders: of(folders)
+		};
+	}
+	/** Makes the chosen ones belong to the project, and disconnects those that were offered and not chosen. */
+	choose(project, chosen, offered) {
+		const saved = this.saved();
+		const update = (links, chosenKeys, offeredKeys) => {
+			for (const key of offeredKeys) if (links[key]?.id === project.id) delete links[key];
+			for (const key of chosenKeys) links[key] = project;
+		};
+		update(saved.conversations, chosen.conversations, offered.conversations);
+		update(saved.folders, chosen.folders.map(folderKey), offered.folders.map(folderKey));
+		this.local.write(this.name, saved);
+	}
+	connect(project, conversation) {
+		const chosen = conversation.id ? {
+			conversations: [conversation.id],
+			folders: []
+		} : {
+			conversations: [],
+			folders: [conversation.folder]
+		};
+		this.choose(project, chosen, {
+			conversations: [],
+			folders: []
+		});
+	}
+	saved() {
+		return this.local.read(this.name) ?? {
+			conversations: {},
+			folders: {}
 		};
 	}
 };
@@ -7011,25 +7054,47 @@ var Messenger = class {
 };
 // src/core/channel.ts
 const MAX_PURPOSE = 250;
-const MAX_NAME = 70;
-const markOf = (projectId) => `team-sync [${createHash("sha256").update(projectId).digest("hex").slice(0, 24)}]`;
-/** The channel description, which ties it to a project and lists the appointed leads. */
-function describeChannel(projectId, leads) {
-	const text = [markOf(projectId), ...leads.length > 0 ? [`leads: ${leads.join(" ")}`] : []].join(" ");
+const MAX_NAME = 50;
+const DESCRIPTION = /^team-sync \[([0-9a-f]{24})\] "([^"]+)"(?: leads: ([\w ]+))?$/;
+/** A new shared project. Its name is free text, and its id is what ties everything together. */
+function newProject(name) {
+	const clean = name.replace(/[\p{C}"<>&]+/gu, " ").replace(/\s+/g, " ").trim();
+	if (!clean) throw new UserError("The project needs a name.");
+	if (clean.length > MAX_NAME) throw new UserError(`The project name is too long. Up to ${MAX_NAME} characters.`);
+	return {
+		id: randomBytes(12).toString("hex"),
+		name: clean
+	};
+}
+/** The channel description, which names the project and lists the appointed leads. */
+function describeChannel({ id, name }, leads) {
+	const text = `team-sync [${id}] "${name}"${leads.length > 0 ? ` leads: ${leads.join(" ")}` : ""}`;
 	if (text.length > MAX_PURPOSE) throw new UserError("There are too many team leads for one project.");
 	return text;
 }
+function projectOf({ purpose }) {
+	const [, id, name] = DESCRIPTION.exec(purpose) ?? [];
+	return id && name ? {
+		id,
+		name
+	} : null;
+}
 /** Finds the project's channel. The oldest wins when there are several. */
 function channelOf(channels, projectId) {
-	return channels.filter((c) => c.purpose.startsWith(markOf(projectId))).sort((a, b) => a.createdAt - b.createdAt)[0] ?? null;
+	return channels.filter((c) => projectOf(c)?.id === projectId).sort((a, b) => a.createdAt - b.createdAt)[0] ?? null;
+}
+/** The shared projects behind these channels, by name. */
+function projectsIn(channels) {
+	const oldestFirst = [...channels].sort((a, b) => a.createdAt - b.createdAt).map(projectOf).filter((p) => p !== null);
+	return oldestFirst.filter((p, at) => oldestFirst.findIndex((other) => other.id === p.id) === at).sort((a, b) => a.name.localeCompare(b.name, "he"));
 }
 /** The channel's creator leads. Others lead only when the creator herself listed them. */
 function leadsOf({ creator, purpose, purposeSetBy }) {
-	const listed = purposeSetBy === creator ? / leads: ([\w ]+)$/.exec(purpose)?.[1]?.split(" ") ?? [] : [];
+	const listed = purposeSetBy === creator ? DESCRIPTION.exec(purpose)?.[3]?.split(" ") ?? [] : [];
 	return [.../* @__PURE__ */ new Set([creator, ...listed])];
 }
 function channelNameFor(projectName) {
-	return `team-${projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, MAX_NAME) || "project"}`;
+	return `team-${projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "project"}`;
 }
 // src/app/roster.ts
 const FRESH_MS = 3e5;
@@ -7083,9 +7148,9 @@ var Roster = class {
 	/** Opens the project's channel. The person who opens it leads the team. */
 	async open() {
 		const { chat, project } = this.context;
-		if (channelOf(await chat.myChannels(), project.id)) throw new UserError("This project already has a team channel, and you are in it.");
+		if (projectsIn(await chat.myChannels()).some((p) => p.id === project.id || p.name === project.name)) throw new UserError("PROJECT_EXISTS");
 		const channel = await chat.createChannel(channelNameFor(project.name));
-		await chat.setPurpose(channel.id, describeChannel(project.id, []));
+		await chat.setPurpose(channel.id, describeChannel(project, []));
 		return this.refresh();
 	}
 	async setLead(nameOrHandle, isLead) {
@@ -7096,7 +7161,7 @@ var Roster = class {
 		const member = findMember(members, nameOrHandle);
 		if (member.id === channel.creator) throw new UserError("The person who opened the project channel always stays a team lead.");
 		const others = leadsOf(channel).filter((id) => id !== channel.creator && id !== member.id);
-		await chat.setPurpose(channel.id, describeChannel(project.id, isLead ? [...others, member.id] : others));
+		await chat.setPurpose(channel.id, describeChannel(project, isLead ? [...others, member.id] : others));
 		await this.refresh();
 		return {
 			...member,
@@ -7139,7 +7204,7 @@ var Roster = class {
 			local.remove(this.name);
 		}
 		const found = channelOf(await chat.myChannels(), project.id);
-		if (!found) throw new UserError("You are not in a Slack channel for this project yet. If a teammate already opened one, ask her to add you. Otherwise use open_project_channel.");
+		if (!found) throw new UserError("You are not in the team of this project anymore. Ask the team lead to add you.");
 		return found;
 	}
 	snapshot() {
@@ -7167,7 +7232,25 @@ const testBrowser = testSite && {
 	port: Number(process.env.TEAM_SYNC_TEST_PORT),
 	openBrowser: (address) => void approveInTest(address)
 };
-const projectFolder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+const folder = () => process.env.CLAUDE_PROJECT_DIR || process.cwd();
+/** Notes which conversation a running Claude Code shows, because clearing one starts another in the same program. */
+function noteConversation(id) {
+	local.write(`running/${process.ppid}`, {
+		id,
+		at: Date.now()
+	});
+	local.prune("running");
+}
+/** The conversation that started this program. */
+function currentConversation() {
+	const startedAt = Date.now() - process.uptime() * 1e3;
+	const noted = local.read(`running/${process.ppid}`);
+	return {
+		id: noted && noted.at > startedAt ? noted.id : process.env.CLAUDE_CODE_SESSION_ID ?? null,
+		folder: folder()
+	};
+}
+const linksOf = ({ workspace }) => new ConversationLinks(local, workspace);
 const openChat = (timeoutMs) => new SlackChat({
 	session,
 	local,
@@ -7191,13 +7274,13 @@ async function remember(connection, windowsNotifications = false) {
 	return settings;
 }
 /** Opens the join page and remembers the connection once the person approves. */
-function joinTeam(folder, windowsNotifications) {
+function joinTeam(windowsNotifications) {
 	return signInToSlack({
 		site,
 		...testBrowser,
 		complete: async (connection) => {
 			const { name, workspaceName } = await remember(connection, windowsNotifications);
-			const team = await openTeam(folder);
+			const team = await openTeam(currentConversation());
 			const isInChannel = await (team.channel?.roster.refresh() ?? Promise.reject(new UserError(""))).then(() => true, () => false);
 			return {
 				name,
@@ -7239,14 +7322,14 @@ function openProject(settings, project, timeoutMs) {
 		})
 	};
 }
-/** Connects the parts for one project folder, or returns null before setup. */
-async function openTeam(folder, timeoutMs) {
+/** Connects the parts for one conversation, or returns null before setup. */
+async function openTeam(conversation, timeoutMs) {
 	const settings = readSettings();
 	if (!settings) return null;
-	const project = await detectProject(folder);
+	const project = linksOf(settings).projectOf(conversation);
 	return {
 		settings,
 		channel: project && openProject(settings, project, timeoutMs)
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, channelOf, clone, defaultFolder, detectProject, discriminatedUnion, escape, intersection, joinTeam, lazy, leaveSlack, literal, local, looseObject, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectFolder, readSettings, record, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
+export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, clone, currentConversation, defaultFolder, discriminatedUnion, escape, folderKey, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };

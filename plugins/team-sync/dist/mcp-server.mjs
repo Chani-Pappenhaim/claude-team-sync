@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, discriminatedUnion, intersection, joinTeam, lazy, leaveSlack, literal, local, looseObject, number, object, openTeam, optional, preprocess, projectFolder, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-f1fb080e.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-4969027f.mjs";
 import { announcement, describeMessage } from "./present-120aae6b.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
 var __create = Object.create;
@@ -19660,14 +19660,15 @@ var Watcher = class {
 };
 // src/entry/tools.ts
 const SETUP_FIRST = "Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.";
+const CONNECT_FIRST = "This conversation is not connected to a shared project. The user can choose in the window \"הצוות שלי\" (a shortcut on the desktop), or tell you the project and you call connect_conversation.";
 async function team() {
-	const opened = await openTeam(projectFolder());
+	const opened = await openTeam(currentConversation());
 	if (!opened) throw new UserError(SETUP_FIRST);
 	return opened;
 }
 async function channel() {
 	const opened = await team();
-	if (!opened.channel) throw new UserError("This folder is not a git project with a remote address, so there is no team channel for it.");
+	if (!opened.channel) throw new UserError(CONNECT_FIRST);
 	return opened.channel;
 }
 /** Turns a result or a problem into a tool answer. */
@@ -19682,7 +19683,7 @@ async function answer(work) {
 			isError: true,
 			content: [{
 				type: "text",
-				text: error instanceof UserError ? error.message : `Unexpected problem: ${error instanceof Error ? error.message : "unknown"}`
+				text: error instanceof UserError ? error.message === "PROJECT_EXISTS" ? "The user already has a shared project with this name." : error.message : `Unexpected problem: ${error instanceof Error ? error.message : "unknown"}`
 			}]
 		};
 	}
@@ -19696,28 +19697,41 @@ function registerTools(server) {
 		description: "Join the team, or connect again. Opens a page in the user's browser with one button, and waits until they approve in Slack. Tell the user to look at the browser. Asks for no details.",
 		inputSchema: object({ windowsNotifications: boolean().default(false).describe("Also show Windows notifications. Slack has its own, so only when the user asks.") })
 	}, ({ windowsNotifications }) => answer(async () => {
-		const { name, workspaceName, projectName, isInChannel } = await joinTeam(projectFolder(), windowsNotifications);
+		const { name, workspaceName, projectName, isInChannel } = await joinTeam(windowsNotifications);
 		return {
 			connectedAs: name,
 			workspace: workspaceName,
 			project: projectName,
-			next: projectName ? isInChannel ? "Ready." : "The project has no channel that includes this person. Usually the team lead adds them with add_member. Only if they are the one starting the team, offer open_project_channel." : "Open Claude Code in the folder of a shared project."
+			next: projectName ? isInChannel ? "Ready." : "Ask the team lead to add this person again." : CONNECT_FIRST
 		};
 	}));
 	server.registerTool("disconnect", {
 		description: "Disconnect this computer from Slack and remove the saved connection.",
 		inputSchema: object({})
 	}, () => answer(leaveSlack));
-	server.registerTool("open_project_channel", {
-		description: "Open the private Slack channel of this project, which makes the user its team lead. Once per project. Confirm first that no teammate has already opened one.",
-		inputSchema: object({})
-	}, () => answer(async () => {
-		const { roster } = await channel();
-		await roster.open();
+	server.registerTool("open_project", {
+		description: "Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.",
+		inputSchema: object({ name: string().describe("The name teammates will see") })
+	}, ({ name }) => answer(async () => {
+		const { settings } = await team();
+		const project = newProject(name);
+		await openProject(settings, project).roster.open();
+		linksOf(settings).connect(project, currentConversation());
 		return {
-			opened: true,
+			opened: project.name,
 			next: "Add teammates with add_member."
 		};
+	}));
+	server.registerTool("connect_conversation", {
+		description: "Connect this conversation to a shared project the user is in, so that it receives and sends its messages. Only when the user asks.",
+		inputSchema: object({ project: string().describe("The name of the shared project") })
+	}, ({ project: wanted }) => answer(async () => {
+		const { settings } = await team();
+		const mine = projectsIn(await openChat().myChannels());
+		const project = mine.find((p) => p.name.toLowerCase() === wanted.trim().toLowerCase());
+		if (!project) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((p) => p.name).join(", ") || "none yet"}.`);
+		linksOf(settings).connect(project, currentConversation());
+		return { connectedTo: project.name };
 	}));
 	server.registerTool("send_message", {
 		description: "Send an update or a question to one teammate, several, or everyone.",
@@ -19808,7 +19822,7 @@ function registerTools(server) {
 		inputSchema: object({ person })
 	}, ({ person }) => answer(async () => ({
 		added: (await (await channel()).roster.invite(person)).name,
-		next: "They install the plugin, open the project in Claude Code and ask to join the team."
+		next: "She connects her own conversations to the project in the window \"הצוות שלי\"."
 	})));
 	server.registerTool("remove_member", {
 		description: "Remove a teammate from this project and its Slack channel. Team lead only. Confirm with the user first.",
@@ -19836,8 +19850,8 @@ async function watch() {
 	for (;;) {
 		let pause = CHECK_EVERY_MS;
 		try {
-			const team = await openTeam(projectFolder());
-			const identity = team?.channel ? JSON.stringify(team.settings) : "";
+			const team = await openTeam(currentConversation());
+			const identity = team?.channel ? JSON.stringify([team.settings, team.channel.project]) : "";
 			if (team?.channel && watched !== identity) {
 				const { messenger, inbox, project } = team.channel;
 				const { user, windowsNotifications } = team.settings;
@@ -19865,7 +19879,7 @@ async function watch() {
 serveStdio(() => {
 	const server = new McpServer({
 		name: "team-sync",
-		version: "0.2.0"
+		version: "0.3.0"
 	});
 	registerTools(server);
 	return server;

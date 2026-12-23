@@ -53,7 +53,7 @@ describe('Feature: joining with one button', () => {
 
   it.each([
     [{ ...welcome, isInChannel: true }, 'את כבר בצוות של'],
-    [{ ...welcome, projectName: null }, 'פותחים את קלוד קוד בתיקייה'],
+    [{ ...welcome, projectName: null }, 'נשאר לחבר את השיחות שלך'],
   ])('Given her situation (%#), When she is connected, Then the page fits it', async (situation, sentence) => {
     expect((await join(approve, async () => situation)).seen).toContain(sentence);
   });

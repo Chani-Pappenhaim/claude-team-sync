@@ -1,4 +1,4 @@
-import type { Channel } from '../core/channel.ts';
+import type { Channel, Project } from '../core/channel.ts';
 import type { Details } from '../core/message.ts';
 import type { Person } from '../core/team.ts';
 
@@ -67,10 +67,7 @@ export interface Settings {
   windowsNotifications: boolean;
 }
 
-export interface Project {
-  id: string;
-  name: string;
-}
+export type { Project };
 
 /** The local folder name for one project in one workspace. */
 export const scopeOf = (settings: Settings, project: Project) => `${settings.workspace}-${encodeURIComponent(project.id)}`;

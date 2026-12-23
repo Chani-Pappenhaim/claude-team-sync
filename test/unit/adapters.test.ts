@@ -2,22 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FileStore } from '../../src/adapters/file-store.ts';
-import { projectIdOf } from '../../src/adapters/git.ts';
 import { CLIENT_ID, RETURN_PATH, RETURN_PORT, SCOPES } from '../../src/adapters/slack-app.ts';
 import { SlackChat } from '../../src/adapters/slack-chat.ts';
 import { windowsVault } from '../../src/adapters/windows-vault.ts';
 import { FakeSlack } from '../support/fake-slack.ts';
 import { computerOf, temporaryFolder } from '../support/team.ts';
-
-describe('project recognition', () => {
-  it.each([
-    'https://github.com/Team/App.git',
-    'https://user:secret@github.com/team/app/',
-    'git@github.com:team/app.git',
-    'ssh://git@github.com:22/team/app',
-  ])('gives %s the shared id', (remote) => expect(projectIdOf(remote)).toBe('github.com/team/app'));
-  it.each(['', 'C:\\repos\\app', '../app', '/srv/app.git'])('has no id for %j', (remote) => expect(projectIdOf(remote)).toBeNull());
-});
 
 describe('the Slack app definition', () => {
   it('matches what the plugin asks for', () => {

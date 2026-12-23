@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Project, Settings } from '../../src/app/ports.ts';
+import { ConversationLinks } from '../../src/app/links.ts';
+import type { Settings } from '../../src/app/ports.ts';
+import { projectsIn } from '../../src/core/channel.ts';
 import { Panel } from '../../src/panel/server.ts';
 import { FakeSlack } from '../support/fake-slack.ts';
 import { computerOf, project, startTeam, type Computer, type StartedTeam } from '../support/team.ts';
@@ -12,7 +14,12 @@ let isInstalled = true;
 let installs = 0;
 let stops = 0;
 let problem: Error | null = null;
-const other: Project = { id: 'github.com/team/other', name: 'other' };
+const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
+const conversations = [
+  { folder: site, conversations: [{ id: 's1', title: 'מסך <כניסה>', usedAt: 3 }, { id: 's2', title: 'טפסים', usedAt: 2 }] },
+  { folder: notes, conversations: [{ id: 's3', title: 'רשימות', usedAt: 1 }] },
+];
+let links: ConversationLinks;
 
 /** Opens the window on one person's computer. */
 async function open(computer: Computer) {
@@ -25,6 +32,7 @@ async function open(computer: Computer) {
   installs = 0;
   problem = null;
   stops = 0;
+  links = new ConversationLinks(computer.local, 'T1');
   panel = new Panel({
     site: team.site,
     installer: { isInstalled: async () => isInstalled, install: async () => {
@@ -32,7 +40,8 @@ async function open(computer: Computer) {
       installs += 1;
       isInstalled = true;
     } },
-    projects: async () => [project, other],
+    conversations: async () => conversations,
+    links: () => links,
     settings: () => settings,
     remember: async () => (settings = computer.settings),
     leave: async () => void (settings = null),
@@ -57,7 +66,7 @@ const press = async (path: string, form: [string, string][] = []) => {
   const origin = policy === 'no-referrer' ? 'null' : new URL(address).origin;
   return (await fetch(at(path), { method: 'POST', body: new URLSearchParams(form), headers: { origin } })).text();
 };
-const inProject = (action = '', on = project) => `project/${encodeURIComponent(on.id)}${action && `/${action}`}`;
+const inProject = (action = '', on = project) => `project/${on.id}${action && `/${action}`}`;
 
 describe('Feature: joining from the window', () => {
   it('Given a new computer, When she presses once and approves in Slack, Then she is installed, connected and sees her projects', async () => {
@@ -110,26 +119,33 @@ describe('Feature: joining from the window', () => {
 });
 
 describe('Feature: managing the team from the window', () => {
-  it('Given her projects, When the window opens, Then it shows where she has a team and where she may ask or open one', async () => {
+  it('Given her shared projects, When the window opens, Then it shows them and how to open or join another', async () => {
     await open(team.rachel);
     const page = await see();
     expect(page).toContain(`${inProject()}">הצוות</a>`);
-    expect(page).toContain(`${inProject('ask', other)}">בקשה להצטרף</a>`);
-    expect(page).toContain('פתיחת צוות חדש');
+    expect(page).toContain('עוד לא חיברת שיחות');
+    for (const way of ['פתיחת פרויקט חדש', 'בקשה להצטרף לפרויקט קיים']) expect(page).toContain(way);
+    await open(computerOf(team.site, 'UNOA'));
+    expect(await see()).toContain('עוד אין לך פרויקט משותף');
   });
 
-  it('Given a project without a team, When she opens one, Then she leads it', async () => {
+  it('Given a new idea, When she opens a project by name, Then she leads it and is asked for her conversations', async () => {
     await open(team.rachel);
-    const page = await press(inProject('open', other));
-    expect(page).toContain('את ראש הצוות');
-    expect(page).toContain('צירוף בנות');
+    const page = await press('open', [['name', 'אתר המאפייה']]);
+    expect(page).toContain('הפרויקט נפתח ואת ראש הצוות');
+    expect(page).toContain('שייכות לפרויקט <bdi>אתר המאפייה</bdi>');
+    expect(projectsIn(await team.rachel.chat.myChannels()).map((p) => p.name)).toEqual(['אתר המאפייה', 'app']);
+    expect(team.slack.conversations.at(-1)!.name).toBe('team-אתר-המאפייה');
+    expect(await press('open', [['name', 'app']])).toContain('כבר יש לך פרויקט בשם הזה');
+    expect(await press('open', [['name', '  ']])).toContain('צריך לכתוב שם');
   });
 
   it('Given a newcomer, When she asks to join, Then the chosen person gets a private Slack message', async () => {
     await open(computerOf(team.site, 'UNOA'));
-    expect(await see(inProject('ask'))).toContain('value="ULEA" required');
-    expect(await press(inProject('ask'), [['person', 'ULEA']])).toContain('הבקשה נשלחה');
+    expect(await see('ask')).toContain('value="ULEA" required');
+    expect(await press('ask', [['name', 'app'], ['person', 'ULEA']])).toContain('הבקשה נשלחה');
     expect(team.slack.direct('UNOA', 'ULEA').messages[0]!.text).toContain('[app]* אשמח להצטרף');
+    expect(await see(inProject())).toContain('את לא בצוות של הפרויקט הזה');
   });
 
   it('Given the opener, When she adds, promotes and removes, Then the team follows', async () => {
@@ -156,6 +172,46 @@ describe('Feature: managing the team from the window', () => {
     team.slack.users.push({ id: 'UEVIL', name: 'evil', profile: { display_name: '<img src=x>' } });
     await open(team.lea);
     expect(await see(inProject('add'))).not.toContain('<img');
+  });
+});
+
+describe('Feature: connecting conversations from the window', () => {
+  const offered: [string, string][] = [['offered-folder', site], ['offered-folder', notes], ['offered-conversation', 's1'], ['offered-conversation', 's2'], ['offered-conversation', 's3']];
+  const checked = (page: string) => [...page.matchAll(/value="([^"]+)" checked/g)].map((m) => m[1]);
+
+  it('Given her own names for everything, When she chooses several conversations and a whole folder, Then exactly these belong to the project', async () => {
+    await open(team.rachel);
+    const page = await see(inProject('connect'));
+    expect(page).toContain('מסך &#60;כניסה&#62;');
+    expect(checked(page)).toEqual([]);
+    expect(await press(inProject('connect'), [...offered, ['chosen-conversation', 's1'], ['chosen-conversation', 's2'], ['chosen-folder', notes]])).toContain('הבחירה נשמרה');
+    expect(await see()).toContain('מחוברות אצלך: 2 שיחות ותיקייה אחת');
+    expect(checked(await see(inProject('connect')))).toEqual(['s1', 's2', notes]);
+    expect(links.projectOf({ id: 's1', folder: site })).toEqual(project);
+    expect(links.projectOf({ id: 'new', folder: notes })).toEqual(project);
+    expect(links.projectOf({ id: 'new', folder: site })).toBeNull();
+  });
+
+  it('Given connected conversations, When she unmarks one, Then only that one is disconnected', async () => {
+    await open(team.rachel);
+    links.choose(project, { conversations: ['s1', 's2', 'old'], folders: [] }, { conversations: [], folders: [] });
+    await press(inProject('connect'), [...offered, ['chosen-conversation', 's2']]);
+    expect(links.chosenFor(project).conversations.sort()).toEqual(['old', 's2']);
+  });
+
+  it('Given a conversation of another project, When the list is shown, Then it says where it belongs now', async () => {
+    await open(team.rachel);
+    links.connect({ id: 'd4', name: 'אחר' }, { id: 's3', folder: notes });
+    expect(await see(inProject('connect'))).toContain('(עכשיו ב-<bdi>אחר</bdi>)');
+    await press(inProject('connect'), offered);
+    expect(links.projectOfConversation('s3')?.name).toBe('אחר');
+  });
+
+  it('Given her conversations, When she connects them, Then nothing about them reaches Slack', async () => {
+    await open(team.rachel);
+    team.slack.calls.length = 0;
+    await press(inProject('connect'), [...offered, ['chosen-conversation', 's1'], ['chosen-folder', site]]);
+    expect(JSON.stringify(team.slack.calls)).not.toMatch(/my-site|s1|כניסה/);
   });
 });
 

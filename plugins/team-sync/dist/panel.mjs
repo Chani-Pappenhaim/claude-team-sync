@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import path from "node:path";
-import { ChatError, RETURN_PORT, UserError, addLabel, array, channelOf, defaultFolder, detectProject, escape, leaveSlack, local, looseObject, object, openChat, openProject, openWindowsBrowser, page, prepareSignIn, readSettings, record, remember, show, site, string, testBrowser, unknown } from "./compose-f1fb080e.mjs";
+import { ChatError, RETURN_PORT, UserError, addLabel, array, defaultFolder, escape, folderKey, leaveSlack, linksOf, local, looseObject, newProject, object, openChat, openProject, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, remember, show, site, string, testBrowser } from "./compose-4969027f.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
@@ -117,23 +117,87 @@ var ClaudeInstaller = class {
 		throw new UserError("CLAUDE_MISSING");
 	}
 };
-// src/panel/projects.ts
-const claudeRecord = object({ projects: record(string(), unknown()).default({}) });
-/** Shared projects that were opened in Claude Code on this computer. */
-async function knownProjects(record = path.join(os.homedir(), ".claude.json")) {
-	let folders;
+// src/panel/conversations.ts
+const PART_BYTES = 262144;
+const RECENT_MS = 7776e6;
+const MAX_TITLE = 80;
+/** Reads the beginning and the end of a record, which may be very large. */
+function readEnds(file, size) {
+	const handle = fs.openSync(file, "r");
 	try {
-		folders = Object.keys(claudeRecord.parse(JSON.parse(fs.readFileSync(record, "utf8"))).projects);
-	} catch {
-		return [];
+		const part = (from, length) => {
+			const buffer = Buffer.alloc(length);
+			return buffer.toString("utf8", 0, fs.readSync(handle, buffer, 0, length, from));
+		};
+		return (size <= 2 * PART_BYTES ? part(0, size) : `${part(0, PART_BYTES)}\n${part(size - PART_BYTES, PART_BYTES)}`).split("\n").flatMap((line) => {
+			try {
+				const value = JSON.parse(line);
+				return value && typeof value === "object" ? [value] : [];
+			} catch {
+				return [];
+			}
+		});
+	} finally {
+		fs.closeSync(handle);
 	}
-	const found = await Promise.all(folders.filter((f) => fs.existsSync(f)).map(detectProject));
-	return [...new Map(found.filter((p) => p !== null).map((p) => [p.id, p])).values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+const textOf = (value) => typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+/** The first thing the person wrote, without notes that programs added. */
+function firstRequest(lines) {
+	for (const { type, isMeta, message } of lines) {
+		if (type !== "user" || isMeta) continue;
+		const content = message?.content;
+		const written = (Array.isArray(content) ? content.map((c) => textOf(c?.text)) : [textOf(content)]).find((t) => t && !t.startsWith("<"));
+		if (written) return written;
+	}
+	return "";
+}
+function describe(file, { size, mtimeMs }) {
+	const lines = readEnds(file, size);
+	const folder = textOf(lines.find((l) => l.cwd)?.cwd);
+	const last = (type, field) => textOf(lines.findLast((l) => l.type === type)?.[field]);
+	const title = last("custom-title", "customTitle") || last("ai-title", "aiTitle") || firstRequest(lines);
+	if (!folder || !title) return null;
+	return {
+		id: path.basename(file, ".jsonl"),
+		folder,
+		usedAt: mtimeMs,
+		title: title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE)}…` : title
+	};
+}
+/** Recent conversations of Claude Code on this computer, by folder. Nothing of them leaves the computer. */
+async function knownConversations(root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects")) {
+	const folders = /* @__PURE__ */ new Map();
+	const recent = (fs.existsSync(root) ? fs.globSync("*/*.jsonl", { cwd: root }).map((f) => path.join(root, f)) : []).flatMap((file) => {
+		const stats = fs.statSync(file, { throwIfNoEntry: false });
+		return stats && Date.now() - stats.mtimeMs < RECENT_MS ? [{
+			file,
+			stats
+		}] : [];
+	}).sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs);
+	for (const { file, stats } of recent) {
+		let found;
+		try {
+			found = describe(file, stats);
+		} catch {
+			continue;
+		}
+		if (!found) continue;
+		const { folder, ...conversation } = found;
+		const key = folderKey(folder);
+		if (!folders.has(key)) folders.set(key, {
+			folder,
+			conversations: []
+		});
+		folders.get(key).conversations.push(conversation);
+	}
+	return [...folders.values()];
 }
 // src/panel/pages.ts
+const OFFERED_PER_FOLDER = 15;
 const inProject = ({ base }, { id }, action = "") => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
 const form = (action, content) => `<form method="post" action="${escape(action)}">${content}</form>`;
-const back = ({ base }) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים שלי</a></p>`;
+const back = ({ base }) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים</a></p>`;
 const note = (text) => text ? `<p class="note" role="status">${escape(text)}</p>` : "";
 const name = (text) => `<bdi>${escape(text)}</bdi>`;
 const people = (list, type) => `<fieldset class="people">${list.map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === "radio" ? " required" : ""}> <span>${name(p.name)}</span></label>`).join("")}</fieldset>`;
@@ -145,17 +209,42 @@ const startPage = ({ base }, isUpdate) => page(isUpdate ? "יש גרסה חדש�
 const toSlackPage = (address) => page("עוברים ל-Slack", `
   <p>עוד רגע ייפתח דף האישור של Slack. לוחצים שם <bdi>Allow</bdi> וחוזרים לכאן לבד.</p>
   <a class="button" href="${escape(address)}">מעבר ל-Slack</a>`, void 0, `<meta http-equiv="refresh" content="1;url=${escape(address)}">`);
+function connected({ conversations, folders }) {
+	const parts = [...conversations > 0 ? [conversations === 1 ? "שיחה אחת" : `${conversations} שיחות`] : [], ...folders > 0 ? [folders === 1 ? "תיקייה אחת" : `${folders} תיקיות`] : []];
+	return parts.length > 0 ? `מחוברות אצלך: ${parts.join(folders === 1 ? " ו" : " ו-")}` : "עוד לא חיברת שיחות";
+}
+const projectName = (label) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
 function homePage(links, settings, projects, message) {
-	const row = ({ project, isInTeam }) => `<li><div class="row"><strong>${name(project.name)}</strong>${isInTeam ? `<a class="quiet" href="${inProject(links, project)}">הצוות</a>` : ""}</div>${isInTeam ? "" : `<div class="actions"><a class="quiet" href="${inProject(links, project, "ask")}">בקשה להצטרף</a>${form(inProject(links, project, "open"), "<button class=\"quiet\">פתיחת צוות חדש</button>")}</div>`}</li>`;
-	const list = projects.length > 0 ? `<ul class="rows">${projects.map(row).join("")}</ul>` : "<p>עוד אין כאן פרויקטים. אחרי שתפתחי בקלוד קוד פרויקט שמחובר ל-Git, הוא יופיע כאן.</p>";
-	return page("הפרויקטים שלי", `${note(message)}
+	const row = (state) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
+    <div class="actions"><a class="quiet" href="${inProject(links, state.project, "connect")}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
+	const list = projects.length > 0 ? `<ul class="rows">${projects.map(row).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
+	return page("הפרויקטים המשותפים", `${note(message)}
   <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
   ${list}
+  <details class="group"${projects.length === 0 ? " open" : ""}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
+  <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
+  <p class="group"><a class="quiet" href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
   <details class="soft"><summary>התנתקות</summary><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</details>`);
 }
-function askPage(links, project, list) {
-	return page("בקשה להצטרף", `<p>מי ראש הצוות של ${name(project.name)}? תישלח אליה הודעה ב-Slack עם בקשה לצרף אותך.</p>
-  ${list.length > 0 ? form(inProject(links, project, "ask"), `${people(list, "radio")}<button class="button">שליחת בקשה</button>`) : "<p>אין עוד בנות בסביבת העבודה הזאת.</p>"}${back(links)}`);
+function askPage(links, list) {
+	return page("בקשה להצטרף", `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
+  ${list.length > 0 ? form(`${links.base}/ask`, `${projectName("לאיזה פרויקט?")}<p>מי ראש הצוות?</p>${people(list, "radio")}<button class="button">שליחת בקשה</button>`) : "<p>אין עוד בנות בסביבת העבודה הזאת.</p>"}${back(links)}`);
+}
+/** Lets the person choose which of her own conversations belong to the project. */
+function connectPage(links, project, folders, chosen, message) {
+	const isOurs = (linked) => linked?.id === project.id;
+	const elsewhere = (linked) => linked && !isOurs(linked) ? ` <small>(עכשיו ב-${name(linked.name)})</small>` : "";
+	const choice = (kind, value, label, linked) => `<label${kind === "folder" ? " class=\"all\"" : ""}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? " checked" : ""}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
+	const group = ({ folder, conversations }, at) => {
+		const ofFolder = chosen.projectOfFolder(folder);
+		const offered = conversations.filter((c, i) => i < OFFERED_PER_FOLDER || isOurs(chosen.projectOfConversation(c.id)));
+		const isOpen = at === 0 || isOurs(ofFolder) || offered.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+		const title = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
+		return `<details class="group"${isOpen ? " open" : ""}><summary><strong>${name(title)}</strong> <small>${name(folder)}</small></summary><fieldset class="people">${choice("folder", folder, "כל השיחות בתיקייה הזאת, גם שיחות חדשות", ofFolder)}${offered.map((c) => choice("conversation", c.id, name(c.title), chosen.projectOfConversation(c.id))).join("")}</fieldset></details>`;
+	};
+	const list = folders.length > 0 ? form(inProject(links, project, "connect"), `${folders.map(group).join("")}<button class="button">שמירה</button>`) : "<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>";
+	return page("חיבור שיחות", `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
+  ${list}<p class="soft">הרשימה נשארת במחשב שלך. הבנות האחרות לא רואות את שמות השיחות והתיקיות.</p>${back(links)}`);
 }
 function teamPage(links, { project, members, user, opener }, message) {
 	const isLead = members.some((m) => m.id === user && m.isLead);
@@ -166,8 +255,9 @@ function teamPage(links, { project, members, user, opener }, message) {
 	};
 	const row = (m) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? "ראש צוות" : ""}</span></div>${manage(m)}</li>`;
 	return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join("")}</ul>
+  <p><a class="quiet" href="${inProject(links, project, "connect")}">חיבור השיחות שלי</a></p>
   ${isLead ? `<a class="button" href="${inProject(links, project, "add")}">צירוף בנות</a>` : "<p>רק ראש צוות יכולה לצרף בנות.</p>"}
-  <p class="soft">כדי לכתוב לצוות, פותחים שיחה חדשה בקלוד קוד בפרויקט הזה ומבקשים, למשל: "תעדכני את כולן שסיימתי".</p>${back(links)}`);
+  <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי".</p>${back(links)}`);
 }
 function addPage(links, project, list) {
 	return page("צירוף בנות", `<p>את מי לצרף ל-${name(project.name)}?</p>
@@ -187,6 +277,10 @@ function explain(error) {
 		cant_kick_from_channel: "Slack לא מאפשר להסיר אותה מהערוץ.",
 		is_archived: "הערוץ של הצוות נסגר ב-Slack."
 	}[error.code] ?? `Slack לא אישר את הפעולה (${error.code}).`;
+	if (error instanceof UserError && error.message === "PROJECT_MISSING") return "את לא בצוות של הפרויקט הזה, או שהוא נסגר ב-Slack.";
+	if (error instanceof UserError && error.message === "PROJECT_EXISTS") return "כבר יש לך פרויקט בשם הזה. אפשר לבחור שם אחר.";
+	if (error instanceof UserError && error.message.startsWith("The project name is too long")) return "שם הפרויקט ארוך מדי. עד 50 תווים.";
+	if (error instanceof UserError && error.message.startsWith("The project needs a name")) return "צריך לכתוב שם לפרויקט.";
 	if (error instanceof UserError && error.message === "CLAUDE_MISSING") return "לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.";
 	if (error instanceof UserError && error.message.startsWith("Slack could not be reached")) return "אין כרגע גישה ל-Slack. בדקי את החיבור לאינטרנט או את הסינון.";
 	return `הפעולה לא הושלמה. פרטים לתמיכה: ${error instanceof Error ? error.message : "לא ידוע"}`;
@@ -258,10 +352,11 @@ var Panel = class {
 		if (!settings || !this.isReady) return { html: startPage(this.links, settings !== null) };
 		const message = this.message;
 		this.message = null;
-		if (action === "") return { html: homePage(this.links, settings, await this.projectStates(), message) };
+		if (action === "") return { html: homePage(this.links, settings, await this.projectStates(settings), message) };
+		if (action === "ask") return { html: askPage(this.links, await this.others(settings, [])) };
 		if (action !== "project") return {};
 		const project = await this.project(id);
-		if (part === "ask") return { html: askPage(this.links, project, await this.others(settings, [])) };
+		if (part === "connect") return { html: connectPage(this.links, project, await this.parts.conversations(), this.parts.links(settings), message) };
 		const roster = this.parts.roster(settings, project);
 		const members = await roster.refresh();
 		if (part === "add") return { html: addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
@@ -283,24 +378,32 @@ var Panel = class {
 			return { html: byePage(this.links) };
 		}
 		const settings = this.parts.settings();
-		if (action !== "project" || !settings) return {};
+		if (!settings) return {};
+		if (action === "open") return this.open(settings, form.get("name") ?? "");
+		if (action === "ask") {
+			await this.ask(form.get("person") ?? "", newProject(form.get("name") ?? "").name);
+			return {
+				goTo: "",
+				message: "הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן."
+			};
+		}
+		if (action !== "project") return {};
 		const project = await this.project(id);
 		const roster = this.parts.roster(settings, project);
 		const team = `project/${encodeURIComponent(id)}`;
 		const person = form.get("person") ?? "";
 		switch (part) {
-			case "open":
-				await roster.open();
+			case "connect": {
+				const all = (kind) => ({
+					conversations: form.getAll(`${kind}-conversation`),
+					folders: form.getAll(`${kind}-folder`)
+				});
+				this.parts.links(settings).choose(project, all("chosen"), all("offered"));
 				return {
 					goTo: team,
-					message: "הצוות נפתח ואת ראש הצוות. עכשיו אפשר לצרף בנות."
+					message: "הבחירה נשמרה. שיחות שכבר היו פתוחות לפני התקנת התוסף צריך לסגור ולפתוח שוב."
 				};
-			case "ask":
-				await this.ask(project, person);
-				return {
-					goTo: "",
-					message: "הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן עם הצוות."
-				};
+			}
 			case "add":
 				for (const chosen of form.getAll("person")) await roster.invite(chosen);
 				return {
@@ -340,29 +443,41 @@ var Panel = class {
 			message: "ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות."
 		};
 	}
-	async ask(project, person) {
+	async open(settings, name) {
+		const project = newProject(name);
+		await this.parts.roster(settings, project).open();
+		return {
+			goTo: `project/${project.id}/connect`,
+			message: "הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו."
+		};
+	}
+	async ask(person, projectName) {
 		const chat = this.parts.chat();
-		const text = addLabel("אשמח להצטרף לצוות של הפרויקט. אפשר לצרף אותי בחלון \"הצוות שלי\".", "message", project.name);
+		const text = addLabel("אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון \"הצוות שלי\".", "message", projectName);
 		await chat.post(await chat.openDirect([person]), {
 			text,
 			details: {
 				v: 1,
 				kind: "message",
-				project: project.id
+				project: "request"
 			}
 		});
 	}
 	async project(id) {
-		const found = (await this.parts.projects()).find((p) => p.id === id);
-		if (!found) throw new UserError("This project is not open in Claude Code on this computer.");
+		const found = projectsIn(await this.parts.chat().myChannels()).find((p) => p.id === id);
+		if (!found) throw new UserError("PROJECT_MISSING");
 		return found;
 	}
-	async projectStates() {
-		const [projects, channels] = await Promise.all([this.parts.projects(), this.parts.chat().myChannels()]);
-		return projects.map((project) => ({
-			project,
-			isInTeam: channelOf(channels, project.id) !== null
-		}));
+	async projectStates(settings) {
+		const links = this.parts.links(settings);
+		return projectsIn(await this.parts.chat().myChannels()).map((project) => {
+			const { conversations, folders } = links.chosenFor(project);
+			return {
+				project,
+				conversations: conversations.length,
+				folders: folders.length
+			};
+		});
 	}
 	async others({ user }, members) {
 		return (await this.parts.chat().people()).filter((p) => p.id !== user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, "he"));
@@ -397,7 +512,8 @@ async function uninstall() {
 async function serve() {
 	const panel = new Panel({
 		site,
-		projects: () => knownProjects(),
+		conversations: () => knownConversations(),
+		links: linksOf,
 		settings: readSettings,
 		remember,
 		leave: leaveSlack,

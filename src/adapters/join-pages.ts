@@ -2,7 +2,7 @@
 export interface Welcome {
   name: string;
   workspaceName: string;
-  /** Null when Claude was not opened in a shared project. */
+  /** Null when the conversation is not connected to a shared project. */
   projectName: string | null;
   isInChannel: boolean;
 }
@@ -36,6 +36,12 @@ const STYLE = `
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
   .people label { display: flex; gap: 10px; align-items: center; padding: 9px 4px; cursor: pointer; }
   .people input { width: 18px; height: 18px; accent-color: var(--main); }
+  .people .all { border-bottom: 1px solid var(--line); }
+  .people small { color: var(--soft); }
+  .field { display: block; margin: 0 0 12px; }
+  .field input { display: block; width: 100%; margin-top: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; }
+  .group { border-top: 1px solid var(--line); padding: 10px 0; margin: 0; }
+  .group > summary { overflow-wrap: anywhere; }
   .note { padding: 12px 16px; border: 1px solid var(--main); border-radius: 10px; margin: 0 0 16px; }
   form { margin: 0; }
   summary { cursor: pointer; }
@@ -60,10 +66,10 @@ export const joinPage = (address: string) => page('הצטרפות לצוות', `
 export function welcomePage({ name, workspaceName, projectName, isInChannel }: Welcome): string {
   const project = projectName && `<bdi>${escape(projectName)}</bdi>`;
   const next = !project
-    ? '<p>כדי לדבר עם הצוות, פותחים את קלוד קוד בתיקייה של הפרויקט המשותף.</p>'
+    ? '<p>נשאר לחבר את השיחות שלך לפרויקט של הצוות. עושים את זה בחלון "הצוות שלי", מקיצור הדרך בשולחן העבודה.</p>'
     : isInChannel
       ? `<p>את כבר בצוות של ${project}. אפשר לחזור לקלוד ולכתוב למשל:</p><p class="say">מי עובדת על מה?</p>`
-      : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p><p class="soft">ראש הצוות בפרויקט הזה היא את? כתבי לקלוד: "תפתח ערוץ לצוות".</p>`;
+      : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p>`;
   const content = `<p>התחברת לסביבת העבודה <bdi>${escape(workspaceName)}</bdi>.</p>${next}<p class="soft">אפשר לסגור את החלון.</p>`;
   return page('ברוכה הבאה', content, `ברוכה הבאה, <bdi>${escape(name)}</bdi>`);
 }

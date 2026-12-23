@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channelNameFor, channelOf, describeChannel, leadsOf, type Channel } from '../../src/core/channel.ts';
+import { channelNameFor, channelOf, describeChannel, leadsOf, newProject, projectsIn, type Channel } from '../../src/core/channel.ts';
 import { addLabel, cleanText, removeLabel } from '../../src/core/message.ts';
 import { findMember, requireLead, resolveRecipients, type Member } from '../../src/core/team.ts';
 
@@ -40,22 +40,39 @@ describe('message text', () => {
   });
 });
 
+const [p, q] = [{ id: 'aa'.repeat(12), name: 'אתר' }, { id: 'bb'.repeat(12), name: 'Bakery' }];
+
+describe('shared projects', () => {
+  it('get an id of their own and a clean name', () => {
+    const [one, two] = [newProject(' אתר\n"הבית"  <b> '), newProject('אתר')];
+    expect(one.name).toBe('אתר הבית b');
+    expect(one.id).toMatch(/^[0-9a-f]{24}$/);
+    expect(one.id).not.toBe(two.id);
+  });
+  it('need a name of a reasonable length', () => {
+    expect(() => newProject(' "" ')).toThrow('needs a name');
+    expect(() => newProject('x'.repeat(51))).toThrow('too long');
+    expect(newProject('x'.repeat(50)).name).toHaveLength(50);
+  });
+});
+
 describe('channel description', () => {
   const channel = (id: string, purpose: string, more: Partial<Channel> = {}): Channel => ({ id, purpose, creator: 'U1', purposeSetBy: 'U1', createdAt: 5, ...more });
   it('finds the oldest channel of the project only', () => {
-    const channels = [channel('a', describeChannel('p', [])), channel('b', describeChannel('p', ['U2']), { createdAt: 3 }), channel('c', describeChannel('q', []), { createdAt: 1 }), channel('d', '')];
-    expect(channelOf(channels, 'p')?.id).toBe('b');
-    expect(channelOf(channels, 'z')).toBeNull();
+    const channels = [channel('a', describeChannel(p, [])), channel('b', describeChannel(p, ['U2']), { createdAt: 3 }), channel('c', describeChannel(q, []), { createdAt: 1 }), channel('d', '')];
+    expect(channelOf(channels, p.id)?.id).toBe('b');
+    expect(channelOf(channels, 'cc')).toBeNull();
+    expect(projectsIn(channels)).toEqual([p, q]);
   });
   it('lists the appointed leads only when the opener wrote them', () => {
-    expect(leadsOf(channel('a', describeChannel('p', ['U2', 'U3'])))).toEqual(['U1', 'U2', 'U3']);
-    expect(leadsOf(channel('a', describeChannel('p', ['U2']), { purposeSetBy: 'U2' }))).toEqual(['U1']);
-    expect(leadsOf(channel('a', describeChannel('p', [])))).toEqual(['U1']);
+    expect(leadsOf(channel('a', describeChannel(p, ['U2', 'U3'])))).toEqual(['U1', 'U2', 'U3']);
+    expect(leadsOf(channel('a', describeChannel(p, ['U2']), { purposeSetBy: 'U2' }))).toEqual(['U1']);
+    expect(leadsOf(channel('a', describeChannel(p, [])))).toEqual(['U1']);
   });
   it('refuses more leads than the description can hold', () => {
-    expect(() => describeChannel('p', Array(18).fill('U0123456789'))).toThrow('too many team leads');
-    expect(() => describeChannel('p', Array(16).fill('U0123456789'))).not.toThrow();
+    expect(() => describeChannel(p, Array(17).fill('U0123456789'))).toThrow('too many team leads');
+    expect(() => describeChannel(p, Array(16).fill('U0123456789'))).not.toThrow();
   });
-  it.each([['My.App', 'team-my-app'], ['--', 'team-project'], ['אתר_1', 'team-אתר_1'], ['x'.repeat(99), `team-${'x'.repeat(70)}`]])('names the channel of %s', (name, expected) =>
+  it.each([['My.App', 'team-my-app'], ['--', 'team-project'], ['אתר_1', 'team-אתר_1'], ['a b', 'team-a-b']])('names the channel of %s', (name, expected) =>
     expect(channelNameFor(name)).toBe(expected));
 });

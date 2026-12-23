@@ -51,7 +51,7 @@ describe('Feature: messages between teammates', () => {
   });
 
   it('Given two projects, When messages are sent in one, Then the other shows none of them', async () => {
-    const other = { id: 'github.com/team/other', name: 'other' };
+    const other = { id: 'b2'.repeat(12), name: 'other' };
     const elsewhere = [computerOf(team.site, 'ULEA', other), computerOf(team.site, 'USARA', other)] as const;
     await elsewhere[0].roster.open();
     await elsewhere[0].roster.invite('sara');
@@ -136,7 +136,7 @@ describe('Feature: writing in Slack itself', () => {
     await team.rachel.messenger.send('question', ['sara'], 'מוזג?');
     team.slack.type(direct, 'USARA', 'כן', { thread_ts: direct.messages.at(-1)!.ts });
     expect((await received(team.rachel)).map((m) => m.text)).toEqual(['מוזג?', 'כן']);
-    const saved = team.rachel.local.names('messages/T1-github.com%2Fteam%2Fapp').map((n) => JSON.stringify(team.rachel.local.read(n)));
+    const saved = team.rachel.local.names(`messages/T1-${'a1'.repeat(12)}`).map((n) => JSON.stringify(team.rachel.local.read(n)));
     expect(saved.join()).toContain('מוזג?');
     expect(saved.join()).not.toContain('אישי');
   });
