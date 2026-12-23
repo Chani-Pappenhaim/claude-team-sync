@@ -34,6 +34,8 @@ const STYLE = `
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
+  .people legend { padding: 0; margin-bottom: 8px; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .people label { display: flex; gap: 10px; align-items: center; padding: 9px 4px; cursor: pointer; }
   .people input { width: 18px; height: 18px; accent-color: var(--main); }
   .people .all { border-bottom: 1px solid var(--line); }

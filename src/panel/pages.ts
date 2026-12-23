@@ -15,7 +15,8 @@ const back = ({ base }: Links) => `<p class="soft"><a class="quiet" href="${base
 const note = (text: string | null) => (text ? `<p class="note" role="status">${escape(text)}</p>` : '');
 const name = (text: string) => `<bdi>${escape(text)}</bdi>`;
 
-const people = (list: Person[], type: 'checkbox' | 'radio') => `<fieldset class="people">${list
+/** The question is read aloud together with the choices. */
+const people = (question: string, list: Person[], type: 'checkbox' | 'radio') => `<fieldset class="people"><legend>${question}</legend>${list
   .map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === 'radio' ? ' required' : ''}> <span>${name(p.name)}</span></label>`)
   .join('')}</fieldset>`;
 
@@ -67,7 +68,7 @@ export function homePage(links: Links, settings: Settings, projects: ProjectStat
 
 export function askPage(links: Links, list: Person[]): string {
   return page('בקשה להצטרף', `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
-  ${list.length > 0 ? form(`${links.base}/ask`, `${projectName('לאיזה פרויקט?')}<p>מי ראש הצוות?</p>${people(list, 'radio')}<button class="button">שליחת בקשה</button>`) : '<p>אין עוד בנות בסביבת העבודה הזאת.</p>'}${back(links)}`);
+  ${list.length > 0 ? form(`${links.base}/ask`, `${projectName('לאיזה פרויקט?')}${people('מי ראש הצוות?', list, 'radio')}<button class="button">שליחת בקשה</button>`) : '<p>אין עוד בנות בסביבת העבודה הזאת.</p>'}${back(links)}`);
 }
 
 /** Lets the person choose which of her own conversations belong to the project. */
@@ -86,7 +87,7 @@ export function connectPage(links: Links, project: Project, groups: Conversation
     const all = claudeProject
       ? choice('claude-project', claudeProject.id, 'כל השיחות בפרויקט הזה, גם שיחות חדשות', ofGroup)
       : folder === null ? '' : choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofGroup);
-    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people">${all}${
+    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people"><legend class="unseen">${title}</legend>${all}${
       conversations.map((c) => choice('conversation', c.id, c.title ? name(c.title) : `שיחה בלי שם, ${new Date(c.usedAt).toLocaleDateString('he-IL')}`, chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
   };
   const list = groups.length > 0
@@ -123,8 +124,7 @@ export function teamPage(links: Links, { project, members, user, opener }: TeamS
 }
 
 export function addPage(links: Links, project: Project, list: Person[]): string {
-  return page('צירוף בנות', `<p>את מי לצרף ל-${name(project.name)}?</p>
-  ${list.length > 0 ? form(inProject(links, project, 'add'), `${people(list, 'checkbox')}<button class="button">צירוף</button>`) : '<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>'}
+  return page('צירוף בנות', `${list.length > 0 ? form(inProject(links, project, 'add'), `${people(`את מי לצרף ל-${name(project.name)}?`, list, 'checkbox')}<button class="button">צירוף</button>`) : '<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>'}
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 

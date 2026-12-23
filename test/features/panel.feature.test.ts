@@ -236,6 +236,20 @@ describe('Feature: connecting conversations from the window', () => {
   });
 });
 
+describe('Feature: using the window with a screen reader', () => {
+  it('Given lists of choices, Then each list says what is being chosen', async () => {
+    await open(team.rachel);
+    const legends = async (path: string) => {
+      const page = await see(path);
+      expect(page.match(/<fieldset/g)!.length).toBe(page.match(/<fieldset[^>]*><legend/g)!.length);
+      return [...page.matchAll(/<legend[^>]*>(.*?)<\/legend>/g)].map((m) => m[1]);
+    };
+    expect(await legends('ask')).toEqual(['מי ראש הצוות?']);
+    expect(await legends(inProject('add'))).toEqual(['את מי לצרף ל-<bdi>app</bdi>?']);
+    expect(await legends(inProject('connect'))).toContain('תיקייה: <bdi>notes</bdi>');
+  });
+});
+
 describe('Feature: replacing an open window', () => {
   it('Given a newer version is being installed, When it asks the old window to end, Then only a request with the private address works', async () => {
     await open(team.lea);
