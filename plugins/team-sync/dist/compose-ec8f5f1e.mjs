@@ -6053,6 +6053,41 @@ var ClaudeInstaller = class {
 		throw new UserError("CLAUDE_MISSING");
 	}
 };
+// src/adapters/claude-records.ts
+const HEAD_BYTES = 1048576;
+/** Written by Claude Code itself. Quotes inside anything that a person or a tool wrote look different in the record. */
+const DESCRIPTION$1 = /Project: \\"([^\n]{0,300}?)\\" \(id: `(chan_\w+)`\)/;
+const DESCRIBED = "\"type\":\"prompt_snapshot\"";
+const WAKE_UP = /"content":"<wake [^\n]{0,400}?<project id=\\"(chan_\w+)\\"/;
+const recordsFolder = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects");
+/** Finds the Claude project of a conversation from the beginning of its record. */
+function claudeProjectIn(file) {
+	const handle = fs.openSync(file, "r");
+	try {
+		const buffer = Buffer.alloc(Math.min(HEAD_BYTES, fs.fstatSync(handle).size));
+		fs.readSync(handle, buffer, 0, buffer.length, 0);
+		if (!buffer.includes("(id: `chan_") && !buffer.includes("<project id=")) return null;
+		const head = buffer.toString("utf8");
+		const described = head.split("\n").find((line) => line.includes(DESCRIBED) && line.includes("(id: `chan_"));
+		const [, name, id = WAKE_UP.exec(head)?.[1]] = described && DESCRIPTION$1.exec(described) || [];
+		return id ? {
+			id,
+			name: name?.replace(/\\+"/g, "\"") ?? ""
+		} : null;
+	} finally {
+		fs.closeSync(handle);
+	}
+}
+/** The Claude project that a conversation belongs to, or null. */
+function claudeProjectOf(conversation, root = recordsFolder()) {
+	if (!/^[\w-]+$/.test(conversation) || !fs.existsSync(root)) return null;
+	try {
+		const [file] = fs.globSync(`*/${conversation}.jsonl`, { cwd: root });
+		return file ? claudeProjectIn(path.join(root, file))?.id ?? null : null;
+	} catch {
+		return null;
+	}
+}
 // src/adapters/file-store.ts
 const KEEP_MS = 2592e6;
 const RENAME_ATTEMPTS = 20;
@@ -6624,6 +6659,8 @@ const STYLE = `
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
+  .people legend { padding: 0; margin-bottom: 8px; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .people label { display: flex; gap: 10px; align-items: center; padding: 9px 4px; cursor: pointer; }
   .people input { width: 18px; height: 18px; accent-color: var(--main); }
   .people .all { border-bottom: 1px solid var(--line); }
@@ -6902,6 +6939,11 @@ var Inbox = class {
 	}
 };
 // src/app/links.ts
+const NOTHING = {
+	conversations: [],
+	folders: [],
+	claudeProjects: []
+};
 const WORKTREE = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
 /** Gives every spelling of a folder one form. A work copy that Claude made counts as its original folder. */
 function folderKey(folder) {
@@ -6912,28 +6954,36 @@ function folderKey(folder) {
 var ConversationLinks = class {
 	local;
 	name;
-	constructor(local, workspace) {
+	claudeProjectOf;
+	constructor(local, workspace, claudeProjectOf = () => null) {
 		this.local = local;
 		this.name = `links/${workspace}`;
+		this.claudeProjectOf = claudeProjectOf;
 	}
-	/** A choice made for the conversation itself wins over one made for its folder. */
+	/** The most specific choice wins: the conversation itself, then its Claude project, then its folder. */
 	projectOf({ id, folder }) {
-		const { conversations, folders } = this.saved();
-		return id && conversations[id] || folders[folderKey(folder)] || null;
+		const { conversations, folders, claudeProjects } = this.saved();
+		if (id && conversations[id]) return conversations[id];
+		const claudeProject = id && Object.keys(claudeProjects).length > 0 ? this.claudeProjectOf(id) : null;
+		return claudeProject && claudeProjects[claudeProject] || folders[folderKey(folder)] || null;
 	}
 	/** The project chosen for a whole folder, with its future conversations. */
 	projectOfFolder(folder) {
 		return this.saved().folders[folderKey(folder)] ?? null;
+	}
+	projectOfClaudeProject(id) {
+		return this.saved().claudeProjects[id] ?? null;
 	}
 	projectOfConversation(id) {
 		return this.saved().conversations[id] ?? null;
 	}
 	chosenFor(project) {
 		const of = (links) => Object.keys(links).filter((key) => links[key].id === project.id);
-		const { conversations, folders } = this.saved();
+		const { conversations, folders, claudeProjects } = this.saved();
 		return {
 			conversations: of(conversations),
-			folders: of(folders)
+			folders: of(folders),
+			claudeProjects: of(claudeProjects)
 		};
 	}
 	/** Makes the chosen ones belong to the project, and disconnects those that were offered and not chosen. */
@@ -6945,25 +6995,21 @@ var ConversationLinks = class {
 		};
 		update(saved.conversations, chosen.conversations, offered.conversations);
 		update(saved.folders, chosen.folders.map(folderKey), offered.folders.map(folderKey));
+		update(saved.claudeProjects, chosen.claudeProjects, offered.claudeProjects);
 		this.local.write(this.name, saved);
 	}
 	connect(project, conversation) {
-		const chosen = conversation.id ? {
-			conversations: [conversation.id],
-			folders: []
-		} : {
-			conversations: [],
-			folders: [conversation.folder]
-		};
-		this.choose(project, chosen, {
-			conversations: [],
-			folders: []
-		});
+		this.choose(project, {
+			...NOTHING,
+			...conversation.id ? { conversations: [conversation.id] } : { folders: [conversation.folder] }
+		}, NOTHING);
 	}
 	saved() {
-		return this.local.read(this.name) ?? {
+		return {
 			conversations: {},
-			folders: {}
+			folders: {},
+			claudeProjects: {},
+			...this.local.read(this.name)
 		};
 	}
 };
@@ -7478,7 +7524,7 @@ function currentConversation() {
 		folder: folder()
 	};
 }
-const linksOf = ({ workspace }) => new ConversationLinks(local, workspace);
+const linksOf = ({ workspace }) => new ConversationLinks(local, workspace, claudeProjectOf);
 const openChat = (timeoutMs) => new SlackChat({
 	session,
 	local,
@@ -7566,4 +7612,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && openProject(settings, project, timeoutMs)
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
+export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };

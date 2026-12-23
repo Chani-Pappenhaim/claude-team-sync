@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-b972fab1.mjs";
+import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-ec8f5f1e.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
