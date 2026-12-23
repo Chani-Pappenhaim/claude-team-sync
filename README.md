@@ -16,16 +16,12 @@
 
 צריך Node בגרסה 22.19 ומעלה, Git, וחיבור קיים ל-GitHub דרך Git. מי שכבר מעלה קוד ל-GitHub מהמחשב, מחוברת.
 
-מריצים ב-Terminal את שתי הפקודות, עם הכתובת של מאגר התוסף:
+מריצים ב-Terminal פקודה אחת, עם הכתובת של מאגר התוסף:
 
 </div>
 
 ```powershell
-claude plugin marketplace add OWNER/claude-team-sync
-```
-
-```powershell
-claude plugin install team-sync@team-tools
+claude plugin install team-sync --marketplace OWNER/claude-team-sync
 ```
 
 <div dir="rtl">
