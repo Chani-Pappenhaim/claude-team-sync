@@ -47,6 +47,20 @@ describe('conversations of Claude Code', () => {
     expect(folder!.folder).toBe('/work/x');
     expect(folder!.conversations.map((c) => [c.id, c.title])).toEqual([['1', 'שלי'], ['2', 'auto'], ['3', `לבנות טופס ${'x'.repeat(69)}…`]]);
   });
+  it('are listed under the folder they were moved to', async () => {
+    save('C--work-new-app/1.jsonl', [says('a', { cwd: 'C:\\work\\old' }), says('b', { cwd: 'C:\\work\\new app' }), says('c', { cwd: 'C:\\work\\new app\\src' })]);
+    expect((await knownConversations(root)).map((f) => f.folder)).toEqual(['C:\\work\\new app']);
+  });
+  it('are gathered together when they have no folder', async () => {
+    for (const id of ['1', '2']) save(`s${id}/${id}.jsonl`, [says('a', { cwd: `C:\\Claude\\scratch-workspaces\\x\\scratch-${id}` })]);
+    const found = await knownConversations(root);
+    expect(found.map((f) => [f.folder, f.conversations.length])).toEqual([[null, 2]]);
+  });
+  it('are named even when the only request is deep inside a large record', async () => {
+    const filler = Array.from({ length: 700 }, () => ({ type: 'assistant', cwd: '/work/x', text: 'א'.repeat(500) }));
+    save('x/1.jsonl', [...filler, says('באמצע'), ...filler]);
+    expect((await knownConversations(root))[0]!.conversations[0]!.title).toBe('באמצע');
+  });
   it('skip old, empty and damaged records, and helpers of a conversation', async () => {
     save('x/old.jsonl', [says('a')], 91);
     save('x/empty.jsonl', []);

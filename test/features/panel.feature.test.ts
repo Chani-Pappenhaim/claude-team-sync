@@ -18,6 +18,7 @@ const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
 const conversations = [
   { folder: site, conversations: [{ id: 's1', title: 'מסך <כניסה>', usedAt: 3 }, { id: 's2', title: 'טפסים', usedAt: 2 }] },
   { folder: notes, conversations: [{ id: 's3', title: 'רשימות', usedAt: 1 }] },
+  { folder: null, conversations: Array.from({ length: 40 }, (_, at) => ({ id: `loose${at}`, title: `שאלה ${at}`, usedAt: 0 })) },
 ];
 let links: ConversationLinks;
 
@@ -184,6 +185,9 @@ describe('Feature: connecting conversations from the window', () => {
     const page = await see(inProject('connect'));
     expect(page).toContain('מסך &#60;כניסה&#62;');
     expect(checked(page)).toEqual([]);
+    expect(page).toContain('שיחות בלי תיקייה');
+    expect(page).toContain('value="loose39"');
+    expect(page.match(/name="chosen-folder"/g)).toHaveLength(2);
     expect(page).toContain('השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות');
     expect(await press(inProject('connect'), [...offered, ['chosen-conversation', 's1'], ['chosen-conversation', 's2'], ['chosen-folder', notes]])).toContain('הבחירה נשמרה');
     expect(await see()).toContain('מחוברות אצלך: 2 שיחות ותיקייה אחת');

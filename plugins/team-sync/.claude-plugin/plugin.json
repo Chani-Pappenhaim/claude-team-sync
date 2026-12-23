@@ -1,6 +1,6 @@
 {
   "name": "team-sync",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Messages, questions and status between teammates working on the same project",
   "author": { "name": "Team" }
 }

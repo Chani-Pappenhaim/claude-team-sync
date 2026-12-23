@@ -121,15 +121,17 @@ var ClaudeInstaller = class {
 const PART_BYTES = 262144;
 const RECENT_MS = 7776e6;
 const MAX_TITLE = 80;
-/** Reads the beginning and the end of a record, which may be very large. */
-function readEnds(file, size) {
+/** The Claude app gives a conversation without a folder a technical one of its own. */
+const NO_FOLDER = /[\\/]scratch-workspaces[\\/]/;
+/** Reads a record, or only its beginning and end because it may be very large. */
+function read(file, size, isWhole) {
 	const handle = fs.openSync(file, "r");
 	try {
 		const part = (from, length) => {
 			const buffer = Buffer.alloc(length);
 			return buffer.toString("utf8", 0, fs.readSync(handle, buffer, 0, length, from));
 		};
-		return (size <= 2 * PART_BYTES ? part(0, size) : `${part(0, PART_BYTES)}\n${part(size - PART_BYTES, PART_BYTES)}`).split("\n").flatMap((line) => {
+		return (isWhole || size <= 2 * PART_BYTES ? part(0, size) : `${part(0, PART_BYTES)}\n${part(size - PART_BYTES, PART_BYTES)}`).split("\n").flatMap((line) => {
 			try {
 				const value = JSON.parse(line);
 				return value && typeof value === "object" ? [value] : [];
@@ -152,11 +154,20 @@ function firstRequest(lines) {
 	}
 	return "";
 }
-function describe(file, { size, mtimeMs }) {
-	const lines = readEnds(file, size);
-	const folder = textOf(lines.find((l) => l.cwd)?.cwd);
+function titleOf(lines) {
 	const last = (type, field) => textOf(lines.findLast((l) => l.type === type)?.[field]);
-	const title = last("custom-title", "customTitle") || last("ai-title", "aiTitle") || firstRequest(lines);
+	return last("custom-title", "customTitle") || last("ai-title", "aiTitle") || firstRequest(lines);
+}
+/** A conversation may move between folders. Claude Code names the folder of its records after the current one. */
+function folderOf(lines, file) {
+	const current = path.basename(path.dirname(file)).toLowerCase();
+	const visited = lines.map((l) => textOf(l.cwd)).filter(Boolean);
+	return visited.find((folder) => folder.replace(/[^a-z0-9]/gi, "-").toLowerCase() === current) ?? visited[0] ?? "";
+}
+function describe(file, { size, mtimeMs }) {
+	const lines = read(file, size, false);
+	const folder = folderOf(lines, file);
+	const title = titleOf(lines) || titleOf(read(file, size, true));
 	if (!folder || !title) return null;
 	return {
 		id: path.basename(file, ".jsonl"),
@@ -183,8 +194,9 @@ async function knownConversations(root = path.join(process.env.CLAUDE_CONFIG_DIR
 			continue;
 		}
 		if (!found) continue;
-		const { folder, ...conversation } = found;
-		const key = folderKey(folder);
+		const { folder: place, ...conversation } = found;
+		const folder = NO_FOLDER.test(place) ? null : place;
+		const key = folder && folderKey(folder);
 		if (!folders.has(key)) folders.set(key, {
 			folder,
 			conversations: []
@@ -194,7 +206,6 @@ async function knownConversations(root = path.join(process.env.CLAUDE_CONFIG_DIR
 	return [...folders.values()];
 }
 // src/panel/pages.ts
-const OFFERED_PER_FOLDER = 15;
 const inProject = ({ base }, { id }, action = "") => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
 const form = (action, content) => `<form method="post" action="${escape(action)}">${content}</form>`;
 const back = ({ base }) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים</a></p>`;
@@ -236,16 +247,16 @@ function connectPage(links, project, folders, chosen, message) {
 	const elsewhere = (linked) => linked && !isOurs(linked) ? ` <small>(עכשיו ב-${name(linked.name)})</small>` : "";
 	const choice = (kind, value, label, linked) => `<label${kind === "folder" ? " class=\"all\"" : ""}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? " checked" : ""}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
 	const group = ({ folder, conversations }, at) => {
-		const ofFolder = chosen.projectOfFolder(folder);
-		const offered = conversations.filter((c, i) => i < OFFERED_PER_FOLDER || isOurs(chosen.projectOfConversation(c.id)));
-		const isOpen = at === 0 || isOurs(ofFolder) || offered.some((c) => isOurs(chosen.projectOfConversation(c.id)));
-		const title = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
-		return `<details class="group"${isOpen ? " open" : ""}><summary><strong>${name(title)}</strong> <small>${name(folder)}</small></summary><fieldset class="people">${choice("folder", folder, "כל השיחות בתיקייה הזאת, גם שיחות חדשות", ofFolder)}${offered.map((c) => choice("conversation", c.id, name(c.title), chosen.projectOfConversation(c.id))).join("")}</fieldset></details>`;
+		const ofFolder = folder === null ? null : chosen.projectOfFolder(folder);
+		const isOpen = at === 0 || isOurs(ofFolder) || conversations.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+		const title = folder === null ? "שיחות בלי תיקייה" : name(folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder);
+		const count = conversations.length === 1 ? "שיחה אחת" : `${conversations.length} שיחות`;
+		return `<details class="group"${isOpen ? " open" : ""}><summary><strong>${title}</strong> <small>${count}${folder === null ? "" : ` · ${name(folder)}`}</small></summary><fieldset class="people">${folder === null ? "" : choice("folder", folder, "כל השיחות בתיקייה הזאת, גם שיחות חדשות", ofFolder)}${conversations.map((c) => choice("conversation", c.id, name(c.title), chosen.projectOfConversation(c.id))).join("")}</fieldset></details>`;
 	};
 	const list = folders.length > 0 ? form(inProject(links, project, "connect"), `${folders.map(group).join("")}<button class="button">שמירה</button>`) : "<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>";
 	return page("חיבור שיחות", `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
   <p class="note">השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות, אחרי שתאשרי את הנוסח ואת הנמענות.</p>
-  ${list}<p class="soft">גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
+  ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
 }
 function teamPage(links, { project, members, user, opener }, message) {
 	const isLead = members.some((m) => m.id === user && m.isLead);

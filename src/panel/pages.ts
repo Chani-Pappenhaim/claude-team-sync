@@ -4,8 +4,6 @@ import type { Project, Settings } from '../app/ports.ts';
 import type { Member, Person } from '../core/team.ts';
 import type { ConversationFolder } from './conversations.ts';
 
-const OFFERED_PER_FOLDER = 15;
-
 /** Every address starts with the panel's private key. */
 export interface Links {
   base: string;
@@ -75,20 +73,20 @@ export function connectPage(links: Links, project: Project, folders: Conversatio
   const choice = (kind: 'conversation' | 'folder', value: string, label: string, linked: Project | null) =>
     `<label${kind === 'folder' ? ' class="all"' : ''}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? ' checked' : ''}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
   const group = ({ folder, conversations }: ConversationFolder, at: number) => {
-    const ofFolder = chosen.projectOfFolder(folder);
-    const offered = conversations.filter((c, i) => i < OFFERED_PER_FOLDER || isOurs(chosen.projectOfConversation(c.id)));
-    const isOpen = at === 0 || isOurs(ofFolder) || offered.some((c) => isOurs(chosen.projectOfConversation(c.id)));
-    const title = folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder;
-    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${name(title)}</strong> <small>${name(folder)}</small></summary><fieldset class="people">${
-      choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofFolder)}${
-      offered.map((c) => choice('conversation', c.id, name(c.title), chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
+    const ofFolder = folder === null ? null : chosen.projectOfFolder(folder);
+    const isOpen = at === 0 || isOurs(ofFolder) || conversations.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+    const title = folder === null ? 'שיחות בלי תיקייה' : name(folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder);
+    const count = conversations.length === 1 ? 'שיחה אחת' : `${conversations.length} שיחות`;
+    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people">${
+      folder === null ? '' : choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofFolder)}${
+      conversations.map((c) => choice('conversation', c.id, name(c.title), chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
   };
   const list = folders.length > 0
     ? form(inProject(links, project, 'connect'), `${folders.map(group).join('')}<button class="button">שמירה</button>`)
     : '<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>';
   return page('חיבור שיחות', `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
   <p class="note">השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות, אחרי שתאשרי את הנוסח ואת הנמענות.</p>
-  ${list}<p class="soft">גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
+  ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
 }
 
 export interface TeamState {

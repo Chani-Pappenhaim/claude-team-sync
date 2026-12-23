@@ -19852,7 +19852,7 @@ async function watch() {
 serveStdio(() => {
 	const server = new McpServer({
 		name: "team-sync",
-		version: "0.4.0"
+		version: "0.4.1"
 	});
 	registerTools(server);
 	return server;
