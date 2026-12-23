@@ -8,6 +8,22 @@ afterEach(() => team.slack.stop());
 const roles = (members: { id: string; isLead: boolean }[]) => members.filter((m) => m.isLead).map((m) => m.id);
 
 describe('Feature: the project channel', () => {
+  it('Given a teammate who left, When syncing, Then the private messages with her leave the local copy', async () => {
+    await team.sara.messenger.send('message', ['rachel'], 'פרטי');
+    expect(await received(team.rachel)).toHaveLength(1);
+    await team.lea.roster.dismiss('sara');
+    await team.rachel.roster.refresh();
+    expect(await received(team.rachel)).toEqual([]);
+  });
+
+  it('Given Slack fails for a moment, When refreshing, Then the known channel is not forgotten', async () => {
+    team.slack.refuseNext.set('conversations.members', 'internal_error');
+    await expect(team.sara.roster.refresh()).rejects.toThrow('internal_error');
+    expect(team.sara.roster.known()).toHaveLength(3);
+    team.slack.refuseNext.set('conversations.members', 'channel_not_found');
+    await expect(team.sara.roster.refresh()).resolves.toHaveLength(3);
+  });
+
   it('Given a new project, When it is opened, Then the channel is private and its opener leads', async () => {
     expect(team.slack.callsTo('conversations.create')[0]!.params).toEqual({ name: 'team-app', is_private: 'true' });
     expect(roles(team.sara.roster.known())).toEqual(['ULEA']);

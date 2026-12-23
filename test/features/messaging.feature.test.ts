@@ -97,6 +97,21 @@ describe('Feature: messages between teammates', () => {
 });
 
 describe('Feature: writing in Slack itself', () => {
+  it('Given a group conversation, When syncing again and again, Then its messages keep arriving', async () => {
+    await team.rachel.messenger.send('message', ['lea', 'sara'], 'א');
+    expect(await received(team.sara)).toHaveLength(1);
+    await team.rachel.messenger.send('message', ['lea', 'sara'], 'ב');
+    expect(await received(team.sara)).toMatchObject([{ text: 'א', to: ['ULEA', 'USARA'] }, { text: 'ב' }]);
+  });
+
+  it('Given an answer in a thread, When its author deletes it, Then only it disappears from her copy at once', async () => {
+    const { ts } = team.slack.type(team.slack.channel, 'ULEA', 'שאלה');
+    for (const text of ['כן', 'לא']) team.slack.type(team.slack.channel, 'USARA', text, { thread_ts: ts });
+    const [, first] = await received(team.sara);
+    await team.sara.messenger.remove(first!.id);
+    expect(team.sara.messenger.messages().map((m) => m.text)).toEqual(['שאלה', 'לא']);
+  });
+
   it('Given a message typed in the channel, When syncing, Then it arrives with names and links readable', async () => {
     team.slack.type(team.slack.channel, 'URACHEL', 'היי <@USARA> ו-<@UOTHER>, <https://a.co/x?a=1&amp;b=2|כאן> <https://b.co> <!here> 1 &lt; 2');
     expect(await received(team.sara)).toMatchObject([{ kind: 'message', to: ['all'], text: 'היי @שרה ו-@UOTHER, כאן (https://a.co/x?a=1&b=2) https://b.co @here 1 < 2' }]);

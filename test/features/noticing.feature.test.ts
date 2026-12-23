@@ -141,6 +141,14 @@ describe('Feature: staying within the limits of Slack', () => {
 });
 
 describe('Feature: who is working on what', () => {
+  it('Given a status followed by other messages, When looking at the overview, Then the status is still shown, and only it', async () => {
+    await team.rachel.messenger.setStatus('תפריט');
+    await team.rachel.messenger.send('message', ['all'], 'סתם');
+    await team.sara.messenger.send('message', ['all'], 'בלי סטטוס');
+    await team.lea.messenger.sync();
+    expect(team.lea.inbox.overview().statuses.map((s) => s.text)).toEqual(['תפריט']);
+  });
+
   it('Given several updates, When looking at the overview, Then the latest of each person is shown until cleared', async () => {
     await team.rachel.messenger.setStatus('א');
     await team.rachel.messenger.setStatus('ב');
