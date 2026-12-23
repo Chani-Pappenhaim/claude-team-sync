@@ -165,16 +165,25 @@ describe('Feature: managing the team from the window', () => {
 
   it('Given a team, When the lead marks several members, Then they are removed together', async () => {
     await open(team.lea);
-    expect(await see(inProject())).toContain('הסרת כמה בנות');
-    const list = await see(inProject('remove'));
-    expect(list).toContain('<legend>את מי להסיר מ-<bdi>app</bdi>?</legend>');
+    expect(await see(inProject())).toContain('>עריכה</a>');
+    const list = await see(inProject('edit'));
+    expect(list).toContain('<legend>מסמנים את מי להסיר</legend>');
     for (const id of ['URACHEL', 'USARA']) expect(list).toContain(`type="checkbox" name="person" value="${id}"`);
     expect(list).not.toContain('value="ULEA"');
+    expect(list).toMatch(/form="role-USARA">מינוי לראש צוות[\s\S]*<\/fieldset>[\s\S]*<\/form><form method="post" id="role-URACHEL"/);
     expect(await press(inProject('remove'))).toContain('לא נבחר אף אחד');
     expect(await press(inProject('remove'), [['person', 'URACHEL'], ['person', 'USARA']])).toContain('רחל ושרה כבר לא בצוות.');
     expect(team.slack.channel.members).toEqual(['ULEA']);
-    expect(await see(inProject())).not.toContain('הסרת כמה בנות');
-    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+    expect(await see(inProject())).not.toContain('>עריכה</a>');
+    expect(await see(inProject('edit'))).not.toContain('הסרת המסומנות');
+  });
+
+  it('Given a lead who did not open the project, When she edits, Then she can remove but not change roles', async () => {
+    await team.lea.roster.setLead('רחל', true);
+    await open(team.rachel);
+    const list = await see(inProject('edit'));
+    expect(list).toContain('value="USARA"');
+    expect(list).not.toMatch(/role-|value="ULEA"/);
   });
 
   it('Given Slack refuses one of them, When several are removed, Then the others are removed and she is told', async () => {
@@ -187,8 +196,8 @@ describe('Feature: managing the team from the window', () => {
 
   it('Given a member, When she looks at the team, Then she has no managing buttons, and a direct attempt is refused', async () => {
     await open(team.rachel);
-    expect(await see(inProject())).not.toMatch(/ניהול|הסרת|class="button"/);
-    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+    expect(await see(inProject())).not.toMatch(/עריכה|class="button"/);
+    expect(await see(inProject('edit'))).not.toMatch(/checkbox|class="button"/);
     expect(await press(inProject('remove'), [['person', 'USARA']])).toContain('שרה לא הוסרה');
     expect(team.slack.channel.members).toContain('USARA');
     expect(await press(inProject('add'), [['person', 'UNOA']])).toContain('הפעולה לא הושלמה');
