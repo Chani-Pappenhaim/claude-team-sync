@@ -21,10 +21,12 @@ export function claudeProjectIn(file: string): ClaudeProject | null {
   const handle = fs.openSync(file, 'r');
   try {
     const buffer = Buffer.alloc(Math.min(HEAD_BYTES, fs.fstatSync(handle).size));
-    const head = buffer.toString('utf8', 0, fs.readSync(handle, buffer, 0, buffer.length, 0));
-    // Searching for plain text first is much faster in long records.
+    fs.readSync(handle, buffer, 0, buffer.length, 0);
+    // Most conversations have no Claude project, and searching the bytes is much faster than decoding them.
+    if (!buffer.includes('(id: `chan_') && !buffer.includes('<project id=')) return null;
+    const head = buffer.toString('utf8');
     const described = head.split('\n').find((line) => line.includes(DESCRIBED) && line.includes('(id: `chan_'));
-    const [, name, id = head.includes('"<wake ') ? WAKE_UP.exec(head)?.[1] : undefined] = (described && DESCRIPTION.exec(described)) || [];
+    const [, name, id = WAKE_UP.exec(head)?.[1]] = (described && DESCRIPTION.exec(described)) || [];
     return id ? { id, name: name?.replace(/\\+"/g, '"') ?? '' } : null;
   } finally {
     fs.closeSync(handle);

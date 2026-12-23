@@ -4,6 +4,8 @@ import { claudeProjectIn, recordsFolder, type ClaudeProject } from '../adapters/
 import { folderKey } from '../app/links.ts';
 
 const PART_BYTES = 256 * 1024;
+/** Marks of the lines that may name a conversation. */
+const NAMING = /"type":"(?:user|custom-title|ai-title)"/;
 const RECENT_MS = 90 * 24 * 60 * 60_000;
 const MAX_TITLE = 80;
 
@@ -28,16 +30,17 @@ type Line = Record<string, unknown>;
 /** The Claude app gives a conversation without a folder a technical one of its own. */
 const NO_FOLDER = /[\\/]scratch-workspaces[\\/]/;
 
-/** Reads a record, or only its beginning and end because it may be very large. */
-function read(file: string, size: number, isWhole: boolean): Line[] {
+/** Reads the beginning and the end of a record, which may be very large, or all the lines that may name it. */
+function read(file: string, size: number, isForName = false): Line[] {
   const handle = fs.openSync(file, 'r');
   try {
     const part = (from: number, length: number) => {
       const buffer = Buffer.alloc(length);
       return buffer.toString('utf8', 0, fs.readSync(handle, buffer, 0, length, from));
     };
-    const text = isWhole || size <= 2 * PART_BYTES ? part(0, size) : `${part(0, PART_BYTES)}\n${part(size - PART_BYTES, PART_BYTES)}`;
+    const text = isForName || size <= 2 * PART_BYTES ? part(0, size) : `${part(0, PART_BYTES)}\n${part(size - PART_BYTES, PART_BYTES)}`;
     return text.split('\n').flatMap((line) => {
+      if (isForName && !NAMING.test(line)) return [];
       try {
         const value: unknown = JSON.parse(line);
         return value && typeof value === 'object' ? [value as Line] : [];
@@ -77,10 +80,10 @@ function folderOf(lines: Line[], file: string): string {
 }
 
 function describe(file: string, { size, mtimeMs }: fs.Stats): (KnownConversation & { folder: string; claudeProject: ClaudeProject | null }) | null {
-  const lines = read(file, size, false);
+  const lines = read(file, size);
   const folder = folderOf(lines, file);
   const claudeProject = claudeProjectIn(file);
-  const title = titleOf(lines) || (claudeProject ? '' : titleOf(read(file, size, true)));
+  const title = titleOf(lines) || titleOf(read(file, size, true));
   if (!folder || (!title && !claudeProject)) return null;
   return { id: path.basename(file, '.jsonl'), folder, claudeProject, usedAt: mtimeMs, title: title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE)}…` : title };
 }
