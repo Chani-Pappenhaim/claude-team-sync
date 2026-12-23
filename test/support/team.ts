@@ -2,39 +2,40 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '../../src/adapters/file-store.ts';
-import { GitHubStore } from '../../src/adapters/github-store.ts';
-import { nodeCrypto } from '../../src/adapters/node-crypto.ts';
+import { SlackChat } from '../../src/adapters/slack-chat.ts';
 import { Inbox } from '../../src/app/inbox.ts';
 import { Messenger } from '../../src/app/messenger.ts';
-import { join, Roster } from '../../src/app/roster.ts';
-import { FakeGitHub } from './fake-github.ts';
+import type { Settings } from '../../src/app/ports.ts';
+import { Roster } from '../../src/app/roster.ts';
+import { FakeSlack } from './fake-slack.ts';
 
-export const project = { id: 'github.com/team/app', name: 'app' };
+export const project = { id: 'a1'.repeat(12), name: 'app' };
 export const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'team-sync-'));
 
-export async function computerOf(api: string, login: string, name: string, on = project) {
-  const local = new FileStore(temporaryFolder());
-  const store = new GitHubStore('team/messages', { api, signIn: async () => login });
-  const context = { store, local, crypto: nodeCrypto };
-  const settings = await join(context, 'team/messages', name);
-  const roster = new Roster(context, settings);
-  const messenger = new Messenger({ ...context, roster, settings, project: on });
-  return { local, store, settings, roster, messenger, inbox: new Inbox(messenger, local, settings.login, on) };
+/** One person's computer, for one project. */
+export function computerOf(site: string, user: string, on = project, folder = temporaryFolder()) {
+  const local = new FileStore(folder);
+  const chat = new SlackChat({ session: { token: async () => user }, local, site });
+  const settings: Settings = { workspace: 'T1', workspaceName: 'הצוות שלנו', user, name: user, windowsNotifications: false };
+  const context = { chat, local, settings, project: on };
+  const roster = new Roster(context);
+  const messenger = new Messenger({ ...context, roster });
+  return { folder, user, local, chat, settings, roster, messenger, inbox: new Inbox({ messenger, local, settings, project: on }) };
 }
-export type Computer = Awaited<ReturnType<typeof computerOf>>;
+export type Computer = ReturnType<typeof computerOf>;
 
-/** Lea owns the repository and leads. Rachel and Sara are members. */
-export async function startTeam(ownerType: FakeGitHub['ownerType'] = 'User') {
-  const github = new FakeGitHub();
-  github.ownerType = ownerType;
-  github.collaborators = new Set(['Rachel', 'Sara']);
-  const api = await github.start();
-  const lea = await computerOf(api, 'Lea', 'לאה');
-  const rachel = await computerOf(api, 'Rachel', 'רחל');
-  const sara = await computerOf(api, 'Sara', 'שרה');
+/** Lea opened the project's channel and leads. Rachel and Sara are members, Noa is only in the workspace. */
+export async function startTeam() {
+  const slack = new FakeSlack();
+  const site = await slack.start();
+  const [lea, rachel, sara] = [computerOf(site, 'ULEA'), computerOf(site, 'URACHEL'), computerOf(site, 'USARA')];
+  await lea.roster.open();
+  await lea.roster.invite('רחל');
+  await lea.roster.invite('sara');
   for (const c of [lea, rachel, sara]) await c.roster.refresh();
-  return { github, api, lea, rachel, sara };
+  return { slack, site, lea, rachel, sara };
 }
+export type StartedTeam = Awaited<ReturnType<typeof startTeam>>;
 
 export async function received(computer: Computer) {
   await computer.messenger.sync();

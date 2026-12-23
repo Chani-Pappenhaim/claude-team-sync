@@ -1,0 +1,65 @@
+import { createHash } from 'node:crypto';
+import { UserError } from '../core/errors.ts';
+import { cleanText, EVERYONE, type MessageKind } from '../core/message.ts';
+import type { Messenger } from './messenger.ts';
+import type { LocalStore, Project } from './ports.ts';
+import type { Roster } from './roster.ts';
+
+const VALID_MS = 24 * 60 * 60_000;
+
+/** Something Claude wants to send. */
+export interface Draft {
+  kind: MessageKind;
+  text: string;
+  /** Names as Claude wrote them. Unused for an answer. */
+  to: string[];
+  /** The answered message. */
+  replyTo?: string;
+}
+
+interface Shown {
+  to: string[];
+  at: number;
+}
+
+const KINDS: Record<MessageKind, string> = {
+  message: 'הודעה', question: 'שאלה', answer: 'תשובה', status: 'סטטוס', task: 'משימה', notice: 'הודעה נעוצה',
+};
+
+/** Makes sure that only what the user was shown, and only to the people she was shown, is sent. */
+export class Approvals {
+  private readonly parts: { local: LocalStore; project: Project; roster: Roster; messenger: Messenger };
+
+  constructor(parts: Approvals['parts']) {
+    this.parts = parts;
+  }
+
+  /** Describes the exact text and recipients for the user to approve, and remembers that they were shown. */
+  async show(draft: Draft): Promise<string> {
+    const { local, project, roster, messenger } = this.parts;
+    const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
+    const nameOf = (id: string) => roster.known().find((m) => m.id === id)?.name ?? id;
+    const isPublic = to.includes(EVERYONE);
+    const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(', ')}` : `${to.map(nameOf).join(', ')} (הודעה פרטית)`;
+    local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
+    local.prune('approvals');
+    // The text comes last, so that nothing in it can pass for the lines above.
+    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || '(מחיקת הסטטוס)'}`].join('\n');
+  }
+
+  /** Returns the recipients that were shown. Refuses anything that was not shown first. */
+  take(draft: Draft): string[] {
+    const { local } = this.parts;
+    const shown = local.read<Shown>(this.nameOf(draft));
+    local.remove(this.nameOf(draft));
+    if (!shown || Date.now() - shown.at > VALID_MS) {
+      throw new UserError('Nothing was sent, because the user was not asked to approve this text and these recipients. Ask the user to open a new conversation and try again.');
+    }
+    return shown.to;
+  }
+
+  private nameOf({ kind, text, to, replyTo }: Draft): string {
+    const content = JSON.stringify([this.parts.project.id, kind, text, to, replyTo ?? null]);
+    return `approvals/${createHash('sha256').update(content).digest('hex')}`;
+  }
+}

@@ -1,195 +1,194 @@
 import { UserError } from '../core/errors.ts';
-import {
-  cleanText, decodeEnvelope, encodeBody, encryptionContext, EVERYONE, isAddressedTo, isForEveryone, MAX_TEXT, signedContent,
-  type MessageKind, type StoredEntry,
-} from '../core/message.ts';
+import { addLabel, cleanText, EVERYONE, isForEveryone, MAX_TEXT, removeLabel, type Details, type MessageKind } from '../core/message.ts';
 import { requireLead, resolveRecipients, type Member } from '../core/team.ts';
-import type { Cryptography, Keys, LocalStore, Project, Settings, TeamStore } from './ports.ts';
-import type { Roster } from './roster.ts';
+import { Conversations, secondsOf, type Located } from './conversations.ts';
+import { scopeOf } from './ports.ts';
+import type { Roster, TeamContext } from './roster.ts';
 
-const HISTORY_MS = 30 * 24 * 60 * 60_000;
 const LEAD_KINDS: MessageKind[] = ['task', 'notice'];
-
-interface Cache {
-  repository: string;
-  fetchedAt: number;
-  entries: StoredEntry[];
-}
+const MAX_NAMED = 8;
+const DIRECTS_FRESH_MS = 60_000;
 
 export interface TeamMessage {
-  id: number;
+  id: string;
   kind: MessageKind;
   author: string;
   authorName: string;
   to: string[];
-  replyTo: number | null;
+  replyTo: string | null;
   sentAt: string;
-  /** Null when this computer cannot open the encrypted text. */
-  text: string | null;
+  text: string;
   isPrivate: boolean;
-  /** False when the message was changed after it was sent, or its author cannot be confirmed. */
-  isAuthentic: boolean;
 }
 
-export interface MessengerContext {
-  store: TeamStore;
-  local: LocalStore;
-  crypto: Cryptography;
-  roster: Roster;
-  settings: Settings;
-  project: Project;
+export interface SyncOptions {
+  /** Conversations checked more recently than this are skipped. */
+  olderThanMs?: number;
+  /** How many private conversations to check at most, longest waiting first. */
+  directs?: number;
 }
+
+interface Direct {
+  id: string;
+  people: string[];
+}
+
+interface Directs {
+  fetchedAt: number;
+  list: Direct[];
+}
+
+const idOf = ({ conversation, entry }: Located) => `${conversation}-${entry.ts}`;
 
 /** Sends and reads the messages of one project. */
 export class Messenger {
-  private readonly context: MessengerContext;
-  private readonly cacheName: string;
+  private readonly context: TeamContext & { roster: Roster };
+  private readonly conversations: Conversations;
+  private readonly directsName: string;
 
-  constructor(context: MessengerContext) {
+  constructor(context: Messenger['context']) {
     this.context = context;
-    this.cacheName = `messages/${encodeURIComponent(context.project.id)}`;
+    this.conversations = new Conversations(context);
+    this.directsName = `directs/${scopeOf(context.settings, context.project)}`;
   }
 
-  async send(kind: MessageKind, recipients: string[], text: string, replyTo?: number): Promise<TeamMessage> {
+  /** Turns names into the ids of teammates, looking again when a name is not known yet. */
+  async recipients(names: string[]): Promise<string[]> {
     const { roster, settings } = this.context;
-    let members = await roster.members();
-    if (LEAD_KINDS.includes(kind)) {
-      members = await roster.refresh();
-      requireLead(members, settings.login, kind === 'task' ? 'assign tasks' : 'pin a notice');
-    }
-    let to: string[];
     try {
-      to = resolveRecipients(members, recipients, settings.login);
+      return resolveRecipients(await roster.members(), names, settings.user);
     } catch {
-      members = await roster.refresh();
-      to = resolveRecipients(members, recipients, settings.login);
+      return resolveRecipients(await roster.refresh(), names, settings.user);
     }
-    return this.post(kind, to, text, members, replyTo);
   }
 
-  /** Answers privately when the original was private, and to everyone otherwise. */
-  async reply(id: number, text: string): Promise<TeamMessage> {
-    const original = await this.find(id);
-    const { login } = this.context.settings;
-    const others = [...new Set([original.author, ...original.to])].filter((l) => l !== login);
-    return this.send('answer', original.isPrivate ? others : [EVERYONE], text, id);
+  /** The people who would see an answer to this message. */
+  async audienceOf(id: string): Promise<string[]> {
+    const { people } = await this.find(id);
+    return people ? people.filter((p) => p !== this.context.settings.user) : [EVERYONE];
   }
 
-  setStatus(text: string): Promise<TeamMessage> {
-    return this.send('status', [EVERYONE], text);
+  async send(kind: MessageKind, recipients: string[], text: string): Promise<TeamMessage> {
+    const { roster, settings } = this.context;
+    if (LEAD_KINDS.includes(kind)) {
+      requireLead(await roster.refresh(), settings.user, kind === 'task' ? 'assign tasks' : 'pin a notice');
+    }
+    const to = await this.recipients(recipients);
+    const checked = this.check(text);
+    if (isForEveryone(to)) return this.post(kind, { id: await roster.channelId(), people: null }, checked);
+    return this.post(kind, await this.openDirect(to), checked);
   }
 
-  async remove(id: number): Promise<void> {
-    const message = await this.find(id);
-    const { store, roster, settings, local } = this.context;
-    if (message.author !== settings.login) requireLead(await roster.refresh(), settings.login, "delete a teammate's message");
-    await store.remove(id);
-    const cache = this.cache();
-    local.write(this.cacheName, { ...cache, entries: cache.entries.filter((e) => e.id !== id) });
+  /** Answers where the original was written: privately when it was private, and to everyone otherwise. */
+  async reply(id: string, text: string): Promise<TeamMessage> {
+    const { conversation, people, entry } = await this.find(id);
+    const thread = { threadTs: entry.threadTs ?? entry.ts, replyTo: id };
+    return this.post('answer', { id: conversation, people }, this.check(text), thread);
   }
 
-  /** Brings new entries. A full refresh also notices deleted ones. */
-  async sync(full = false): Promise<void> {
-    const cache = this.cache();
-    const windowStart = new Date(Date.now() - HISTORY_MS).toISOString();
-    const latest = cache.entries.reduce((max, e) => (e.updatedAt > max ? e.updatedAt : max), windowStart);
-    const incoming = await this.context.store.messages(this.context.project.id, full ? windowStart : latest);
-    this.keep(full ? [] : this.cache().entries, incoming, Date.now());
+  /** An empty text clears the status. */
+  async setStatus(rawText: string): Promise<void> {
+    const isCleared = cleanText(rawText) === '';
+    const channel = { id: await this.context.roster.channelId(), people: null };
+    await this.post('status', channel, isCleared ? '—' : this.check(rawText), { isCleared });
   }
 
-  async syncIfOlderThan(ms: number): Promise<void> {
-    if (Date.now() - this.cache().fetchedAt > ms) await this.sync();
+  async remove(id: string): Promise<void> {
+    const { conversation, entry } = await this.find(id);
+    const { chat, roster, settings } = this.context;
+    if (entry.author !== settings.user) requireLead(await roster.refresh(), settings.user, "delete a teammate's message");
+    await chat.remove(conversation, entry.ts);
+    this.conversations.drop(conversation, entry.ts);
   }
 
-  /** Everything this person may see, oldest first, from the local copy. */
+  /** Brings news from the project's channel and from private conversations within the team. */
+  async sync({ olderThanMs = 0, directs: limit = Infinity }: SyncOptions = {}): Promise<void> {
+    const channel = await this.context.roster.channelId();
+    const isDue = (id: string) => Date.now() - this.conversations.fetchedAt(id) >= olderThanMs;
+    if (isDue(channel)) await this.conversations.update(channel, null);
+    const directs = await this.teamDirects(limit === Infinity ? olderThanMs : DIRECTS_FRESH_MS);
+    this.conversations.keepOnly([channel, ...directs.map((d) => d.id)]);
+    const waiting = directs
+      .filter((d) => isDue(d.id))
+      .sort((a, b) => this.conversations.fetchedAt(a.id) - this.conversations.fetchedAt(b.id));
+    for (const { id, people } of waiting.slice(0, limit)) await this.conversations.update(id, people);
+  }
+
+  /** Everything this person may see in this project, oldest first, from the local copy. */
   messages(): TeamMessage[] {
     const members = this.context.roster.known();
-    const { login } = this.context.settings;
-    return this.cache()
-      .entries.map((entry) => this.open(entry, members))
-      .filter((m): m is TeamMessage => m !== null && (m.author === login || isAddressedTo(m.to, login)));
+    return this.conversations.all().map((located) => this.describe(located, members));
   }
 
-  private async find(id: number): Promise<TeamMessage> {
-    const known = () => this.messages().find((m) => m.id === id);
-    if (!known()) await this.sync(true);
-    const message = known();
-    if (!message) throw new UserError(`There is no message number ${id} in this project.`);
-    return message;
+  private async find(id: string): Promise<Located> {
+    const known = () => this.conversations.all().find((l) => idOf(l) === id);
+    if (!known()) await this.sync();
+    const found = known();
+    if (!found) throw new UserError(`There is no message ${id} in this project.`);
+    return found;
   }
 
-  private async post(kind: MessageKind, to: string[], rawText: string, members: Member[], replyTo?: number): Promise<TeamMessage> {
-    const { store, crypto, settings, project, local } = this.context;
+  private check(rawText: string): string {
     const text = cleanText(rawText);
-    if (!text && kind !== 'status') throw new UserError('The message is empty.');
+    if (!text) throw new UserError('The message is empty.');
     if (text.length > MAX_TEXT) throw new UserError(`The message is too long (${text.length} characters, up to ${MAX_TEXT} allowed).`);
-    const keys = this.keys();
-    const readers = members.filter((m) => to.includes(m.login));
-    const changed = readers.filter((m) => m.keyChanged);
-    if (changed.length > 0) {
-      const names = changed.map((m) => m.name).join(', ');
-      throw new UserError(`The security key of ${names} has changed, usually because of a new computer. Nothing was sent. Confirm with ${names} outside this tool, then use trust_new_key.`);
-    }
-    const isPrivate = !isForEveryone(to);
-    const self = { login: settings.login, encryptionKey: keys.encryption.publicKey };
-    const envelope = {
-      v: 1 as const,
-      type: 'message' as const,
-      kind,
-      project: project.id,
-      to,
-      ...(replyTo !== undefined && { replyTo }),
-      sentAt: new Date().toISOString(),
-      ...(isPrivate && { box: crypto.encrypt(text, [...readers, self], encryptionContext(settings.login, project.id, to)) }),
-    };
-    const signature = crypto.sign(signedContent(settings.login, envelope, text), keys.signing.privateKey);
-    const visible = isPrivate ? `🔒 Private message for ${readers.map((m) => m.name).join(', ')}` : text;
-    const entry = await store.append(project.id, encodeBody({ ...envelope, signature }, visible));
-    this.keep(this.cache().entries, [entry], this.cache().fetchedAt);
-    local.prune('messages');
-    return this.open(entry, members)!;
+    return text;
   }
 
-  private open(entry: StoredEntry, members: Member[]): TeamMessage | null {
-    const decoded = decodeEnvelope(entry.body);
-    if (!decoded || decoded.details.project !== this.context.project.id) return null;
-    const { details: envelope, text } = decoded;
-    const { crypto, roster, settings } = this.context;
-    const author = members.find((m) => m.login === entry.author);
-    const content = signedContent(entry.author, envelope, text);
-    const demoted = LEAD_KINDS.includes(envelope.kind) && !author?.isLead;
+  private async post(
+    kind: MessageKind, { id, people }: { id: string; people: string[] | null }, text: string,
+    { threadTs, replyTo, isCleared }: { threadTs?: string; replyTo?: string; isCleared?: boolean } = {},
+  ): Promise<TeamMessage> {
+    const { chat, project, roster } = this.context;
+    const details: Details = { v: 1, kind, project: project.id, ...(replyTo && { replyTo }), ...(isCleared && { isCleared }) };
+    const entry = await chat.post(id, { text: addLabel(text, kind, people && project.name), details, ...(threadTs && { threadTs }) });
+    this.conversations.add(id, people, entry);
+    return this.describe({ conversation: id, people, entry }, roster.known());
+  }
+
+  private describe(located: Located, members: Member[]): TeamMessage {
+    const { conversation, people, entry } = located;
+    const details = entry.details?.project === this.context.project.id ? entry.details : null;
+    const author = members.find((m) => m.id === entry.author);
+    const kind = details?.kind ?? (entry.threadTs ? 'answer' : 'message');
+    const names = (text: string) => text.replace(/@([UW][A-Z0-9]+)/g, (all, id: string) => {
+      const mentioned = members.find((m) => m.id === id);
+      return mentioned ? `@${mentioned.name}` : all;
+    });
     return {
-      id: entry.id,
-      kind: demoted ? 'message' : envelope.kind,
+      id: idOf(located),
+      // Anyone can mark her own message as a task in Slack, but only a lead's mark counts.
+      kind: LEAD_KINDS.includes(kind) && !author?.isLead ? 'message' : kind,
       author: entry.author,
       authorName: author?.name ?? entry.author,
-      to: envelope.to,
-      replyTo: envelope.replyTo ?? null,
-      sentAt: entry.createdAt,
-      text: envelope.box
-        ? crypto.decrypt(envelope.box, settings.login, this.keys().encryption.privateKey, encryptionContext(entry.author, envelope.project, envelope.to))
-        : text,
-      isPrivate: !!envelope.box,
-      isAuthentic: roster.signingKeys(entry.author).some((key) => crypto.verify(content, envelope.signature, key)),
+      to: people ? people.filter((id) => id !== entry.author) : [EVERYONE],
+      replyTo: details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`),
+      sentAt: new Date(secondsOf(entry.ts) * 1000).toISOString(),
+      text: details?.isCleared ? '' : names(details ? removeLabel(entry.text) : entry.text),
+      isPrivate: people !== null,
     };
   }
 
-  private keys(): Keys {
-    const keys = this.context.local.read<Keys>('keys');
-    if (!keys) throw new UserError('The security keys are missing on this computer. Run the team-sync setup again.');
-    return keys;
+  private async openDirect(to: string[]): Promise<Direct> {
+    if (to.length > MAX_NAMED) throw new UserError(`A private message can go to up to ${MAX_NAMED} people. Write to everyone instead.`);
+    const { chat, local, settings } = this.context;
+    const direct = { id: await chat.openDirect(to), people: [...to, settings.user].sort() };
+    const saved = local.read<Directs>(this.directsName) ?? { fetchedAt: 0, list: [] };
+    if (!saved.list.some((d) => d.id === direct.id)) local.write(this.directsName, { ...saved, list: [...saved.list, direct] });
+    return direct;
   }
 
-  private cache(): Cache {
-    const { local, settings } = this.context;
-    const cache = local.read<Cache>(this.cacheName);
-    return cache?.repository === settings.repository ? cache : { repository: settings.repository, fetchedAt: 0, entries: [] };
-  }
-
-  private keep(current: StoredEntry[], incoming: StoredEntry[], fetchedAt: number): void {
-    const { local, settings } = this.context;
-    const merged = new Map([...current, ...incoming].map((e) => [e.id, e]));
-    const entries = [...merged.values()].sort((a, b) => a.id - b.id);
-    local.write(this.cacheName, { repository: settings.repository, fetchedAt, entries } satisfies Cache);
+  /** Private conversations in which every participant is on the team. */
+  private async teamDirects(freshMs: number): Promise<Direct[]> {
+    const { chat, local, roster, settings } = this.context;
+    const saved = local.read<Directs>(this.directsName);
+    const isFresh = saved && Date.now() - saved.fetchedAt < freshMs;
+    const list = isFresh ? saved.list : await Promise.all((await chat.directConversations()).map(async ({ id, person }) => ({
+      id,
+      people: person ? [person, settings.user].sort() : (saved?.list.find((d) => d.id === id)?.people ?? (await chat.memberIds(id)).sort()),
+    })));
+    if (!isFresh) local.write(this.directsName, { fetchedAt: Date.now(), list } satisfies Directs);
+    const team = roster.known().map((m) => m.id);
+    return list.filter(({ people }) => new Set(people).size > 1 && people.every((id) => team.includes(id)));
   }
 }

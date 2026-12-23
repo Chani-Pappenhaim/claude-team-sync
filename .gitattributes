@@ -1,2 +1,4 @@
 * text=auto eol=lf
 plugins/team-sync/dist/** linguist-generated=true
+*.iss text eol=crlf
+*.ico binary

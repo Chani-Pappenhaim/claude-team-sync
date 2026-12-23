@@ -1,146 +1,166 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Watcher } from '../../src/app/watcher.ts';
-import { computerOf, received, startTeam } from '../support/team.ts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { computerOf, received, startTeam, type StartedTeam } from '../support/team.ts';
 
-let team: Awaited<ReturnType<typeof startTeam>>;
+let team: StartedTeam;
 beforeEach(async () => void (team = await startTeam()));
-afterEach(() => team.github.stop());
+afterEach(() => team.slack.stop());
 
 describe('Feature: messages between teammates', () => {
   it('Given a team, When a member writes to everyone, Then all of them can read it', async () => {
-    const sent = await team.rachel.messenger.send('message', ['all'], 'שיניתי את טבלת המשתמשים');
+    const sent = await team.rachel.messenger.send('message', ['all'], 'שיניתי את <users> & "טבלה"');
     for (const reader of [team.lea, team.sara]) {
-      expect(await received(reader)).toMatchObject([
-        { id: sent.id, authorName: 'רחל', text: 'שיניתי את טבלת המשתמשים', isPrivate: false, isAuthentic: true, kind: 'message' },
+      expect(await received(reader)).toEqual([
+        { id: sent.id, author: 'URACHEL', authorName: 'רחל', text: 'שיניתי את <users> & "טבלה"', isPrivate: false, kind: 'message', to: ['all'], replyTo: null, sentAt: sent.sentAt },
       ]);
     }
+    expect(team.slack.channel.messages[0]!.text).toBe('שיניתי את &lt;users&gt; &amp; "טבלה"');
   });
 
-  it('Given three teammates, When one writes to the two others by name, Then both can read it and it stays encrypted in the store', async () => {
-    await team.rachel.messenger.send('question', ['לאה', '@sara'], 'סיימתן את ההתחברות?');
-    expect(await received(team.lea)).toMatchObject([{ text: 'סיימתן את ההתחברות?', isPrivate: true, isAuthentic: true }]);
-    expect(await received(team.sara)).toMatchObject([{ text: 'סיימתן את ההתחברות?', to: ['lea', 'sara'] }]);
-    expect(JSON.stringify(team.github.comments)).not.toContain('סיימתן');
+  it('Given a text with a Slack command, When sending, Then nobody is summoned by it', async () => {
+    await team.rachel.messenger.send('message', ['all'], 'שלום <!channel>');
+    expect(team.slack.channel.messages[0]!.text).not.toContain('<');
+  });
+
+  it('Given three teammates, When one writes to two by name, Then only a private group conversation gets it', async () => {
+    await team.rachel.messenger.send('question', ['לאה', '@sara'], 'סיימתן?');
+    for (const reader of [team.lea, team.sara]) expect(await received(reader)).toMatchObject([{ text: 'סיימתן?', isPrivate: true, kind: 'question', to: ['ULEA', 'USARA'] }]);
+    expect(team.slack.channel.messages).toEqual([]);
+    expect(team.slack.direct('ULEA', 'URACHEL', 'USARA').messages[0]!.text).toBe('*\u200f[app · שאלה]* סיימתן?');
   });
 
   it('Given a private message, When someone else checks, Then she sees nothing, even as team lead', async () => {
     await team.rachel.messenger.send('message', ['שרה'], 'רק לך');
     expect(await received(team.lea)).toEqual([]);
-    expect(team.rachel.messenger.messages()).toMatchObject([{ text: 'רק לך' }]);
+    expect(team.rachel.messenger.messages()).toMatchObject([{ text: 'רק לך', to: ['USARA'] }]);
+    expect(await received(team.sara)).toMatchObject([{ text: 'רק לך' }]);
   });
 
-  it('Given a private question, When it is answered, Then the answer is private too', async () => {
+  it('Given a private question, When it is answered, Then the answer is private and tied to it', async () => {
     const question = await team.rachel.messenger.send('question', ['sara'], 'מוכן?');
     await team.sara.messenger.reply(question.id, 'כן');
-    expect((await received(team.rachel)).at(-1)).toMatchObject({ kind: 'answer', text: 'כן', replyTo: question.id, to: ['rachel'], isPrivate: true });
+    expect((await received(team.rachel)).at(-1)).toMatchObject({ kind: 'answer', text: 'כן', replyTo: question.id, to: ['URACHEL'], isPrivate: true });
     expect(await received(team.lea)).toEqual([]);
   });
 
-  it('Given a public question, When it is answered, Then everyone gets the answer', async () => {
+  it('Given a public question, When it is answered and answered again, Then everyone gets each answer once', async () => {
     const question = await team.rachel.messenger.send('question', ['all'], 'מי על ההתחברות?');
-    await team.sara.messenger.reply(question.id, 'אני');
-    expect((await received(team.lea)).at(-1)).toMatchObject({ text: 'אני', isPrivate: false });
+    const first = await team.sara.messenger.reply(question.id, 'אני');
+    await team.rachel.messenger.reply(first.id, 'תודה');
+    expect((await received(team.lea)).map((m) => [m.text, m.replyTo])).toEqual([['מי על ההתחברות?', null], ['אני', question.id], ['תודה', first.id]]);
+    expect(team.slack.channel.messages.every((m, i) => i === 0 || m.thread_ts === team.slack.channel.messages[0]!.ts)).toBe(true);
   });
 
-  it('Given two projects, When a message is sent in one, Then the other does not show it', async () => {
-    const elsewhere = await computerOf(team.api, 'Sara', 'שרה', { id: 'github.com/team/other', name: 'other' });
-    await team.rachel.messenger.send('message', ['all'], 'רק בפרויקט הזה');
-    expect(await received(elsewhere)).toEqual([]);
+  it('Given two projects, When messages are sent in one, Then the other shows none of them', async () => {
+    const other = { id: 'b2'.repeat(12), name: 'other' };
+    const elsewhere = [computerOf(team.site, 'ULEA', other), computerOf(team.site, 'USARA', other)] as const;
+    await elsewhere[0].roster.open();
+    await elsewhere[0].roster.invite('sara');
+    await team.lea.messenger.send('message', ['all'], 'כללי');
+    await team.lea.messenger.send('message', ['sara'], 'פרטי');
+    expect(await received(elsewhere[1])).toEqual([]);
+    expect(await received(team.sara)).toHaveLength(2);
   });
 
   it.each([
-    [['נועה'], 'שלום', /No teammate called "נועה"/],
-    [['rachel'], 'שלום', /other than yourself/],
-    [['all'], ' \n ', /empty/],
-    [['all'], 'א'.repeat(4001), /too long/],
-  ])('Given a mistake in the request (%#), When sending, Then it is refused and nothing is stored', async (to, text, reason) => {
-    const before = team.github.comments.length;
+    [['דנה'], 'שלום', 'No teammate called "דנה"'],
+    [['rachel'], 'שלום', 'other than yourself'],
+    [['all'], ' \n ', 'empty'],
+    [['all'], 'א'.repeat(4001), 'too long (4001 characters'],
+  ])('Given a mistake in the request (%#), When sending, Then it is refused and nothing is posted', async (to, text, reason) => {
     await expect(team.rachel.messenger.send('message', to, text)).rejects.toThrow(reason);
-    expect(team.github.comments).toHaveLength(before);
+    expect(team.slack.callsTo('chat.postMessage')).toEqual([]);
   });
 
-  it('Given more than one page of messages, When syncing, Then all of them arrive in order', async () => {
-    await team.rachel.messenger.send('message', ['all'], 'm');
-    const first = team.github.comments.at(-1)!;
-    for (let i = 1; i <= 100; i++) team.github.comments.push({ ...first, id: first.id + i });
-    expect((await received(team.sara)).map((m) => m.id)).toEqual(Array.from({ length: 101 }, (_, i) => first.id + i));
-  });
-});
-
-describe('Feature: noticing new messages', () => {
-  it('Given an open conversation, When messages arrive, Then each is shown once', async () => {
-    expect(team.sara.inbox.take('s1')).toEqual([]);
-    await team.rachel.messenger.send('message', ['all'], 'א');
-    await team.sara.messenger.sync();
-    expect(team.sara.inbox.take('s1').map((m) => m.text)).toEqual(['א']);
-    expect(team.sara.inbox.take('s1')).toEqual([]);
+  it('Given a text of exactly the allowed length, When sending, Then it is accepted', async () => {
+    await expect(team.rachel.messenger.send('message', ['all'], 'א'.repeat(4000))).resolves.toBeTruthy();
   });
 
-  it('Given two open conversations, When a message arrives, Then both show it, and a later one does not repeat it', async () => {
-    team.sara.inbox.take('s1');
-    team.sara.inbox.take('s2');
-    await team.rachel.messenger.send('message', ['all'], 'א');
-    await team.sara.messenger.sync();
-    expect(team.sara.inbox.take('s1')).toHaveLength(1);
-    expect(team.sara.inbox.take('s2')).toHaveLength(1);
-    expect(team.sara.inbox.take('s3')).toEqual([]);
+  it('Given a teammate who joined a moment ago, When writing to her, Then she is found', async () => {
+    await team.lea.roster.invite('נועה');
+    await expect(team.rachel.messenger.send('message', ['נועה'], 'ברוכה הבאה')).resolves.toMatchObject({ to: ['UNOA'] });
   });
 
-  it('Given a long history, When the first conversation opens, Then only the last ten are shown', async () => {
-    for (let i = 0; i < 12; i++) await team.rachel.messenger.send('message', ['all'], `m${i}`);
-    await team.sara.messenger.sync();
-    expect(team.sara.inbox.take('s1').map((m) => m.text)).toEqual(Array.from({ length: 10 }, (_, i) => `m${i + 2}`));
+  it('Given an unknown message, When answering, Then the person is told', async () => {
+    await expect(team.rachel.messenger.reply('G1-5.0', 'x')).rejects.toThrow('There is no message G1-5.0');
   });
 
-  it('Given my own message, When my conversation checks, Then it is not shown back to me', async () => {
-    team.sara.inbox.take('s1');
-    await team.sara.messenger.send('message', ['all'], 'שלי');
-    expect(team.sara.inbox.take('s1')).toEqual([]);
-  });
-
-  it('Given two windows on one computer, When a message arrives, Then one notification appears, and none for status changes', async () => {
-    const notify = vi.fn();
-    const parts = { ...team.sara, login: 'sara' };
-    const [first, second] = [new Watcher(parts, notify), new Watcher(parts, notify)];
-    await first.check();
-    await second.check();
-    await team.rachel.messenger.setStatus('עובדת על התפריט');
-    await team.rachel.messenger.send('message', ['שרה'], 'היי');
-    await first.check();
-    await second.check();
-    await first.check();
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls[0]![0]).toMatchObject([{ text: 'היי' }]);
-  });
-
-  it('Given messages read before, When the window opens, Then old ones are not announced but missed ones are', async () => {
-    await team.rachel.messenger.send('message', ['all'], 'ישן');
-    await team.sara.messenger.sync();
-    team.sara.inbox.take('s1');
-    await team.rachel.messenger.send('message', ['all'], 'חדש');
-    const notify = vi.fn();
-    await new Watcher({ ...team.sara, login: 'sara' }, notify).check();
-    expect(notify.mock.calls[0]![0].map((m: { text: string }) => m.text)).toEqual(['חדש']);
+  it('Given too many names, When writing privately, Then writing to everyone is suggested', async () => {
+    for (let i = 1; i <= 9; i++) {
+      team.slack.users.push({ id: `UX${i}`, name: `x${i}`, profile: {} });
+      team.slack.channel.members.push(`UX${i}`);
+    }
+    await team.rachel.roster.refresh();
+    const names = Array.from({ length: 9 }, (_, i) => `x${i + 1}`);
+    await expect(team.rachel.messenger.send('message', names, 'x')).rejects.toThrow('up to 8 people');
+    await expect(team.rachel.messenger.send('message', names.slice(1), 'x')).resolves.toBeTruthy();
   });
 });
 
-describe('Feature: who is working on what', () => {
-  it('Given several updates, When looking at the overview, Then the latest of each person is shown until cleared', async () => {
-    await team.rachel.messenger.setStatus('א');
-    await team.rachel.messenger.setStatus('ב');
-    await team.sara.messenger.setStatus('ג');
-    await team.lea.messenger.sync();
-    expect(team.lea.inbox.overview().statuses.map((s) => s.text).sort()).toEqual(['ב', 'ג']);
-    await team.rachel.messenger.setStatus('');
-    await team.lea.messenger.sync();
-    expect(team.lea.inbox.overview().statuses.map((s) => s.text)).toEqual(['ג']);
+describe('Feature: writing in Slack itself', () => {
+  it('Given a group conversation, When syncing again and again, Then its messages keep arriving', async () => {
+    await team.rachel.messenger.send('message', ['lea', 'sara'], 'א');
+    expect(await received(team.sara)).toHaveLength(1);
+    await team.rachel.messenger.send('message', ['lea', 'sara'], 'ב');
+    expect(await received(team.sara)).toMatchObject([{ text: 'א', to: ['ULEA', 'USARA'] }, { text: 'ב' }]);
   });
 
-  it('Given a status from over a week ago, When looking at the overview, Then it is not shown', async () => {
-    await team.rachel.messenger.setStatus('ישן');
-    await team.lea.messenger.sync();
-    vi.useFakeTimers({ now: Date.now() + 8 * 24 * 60 * 60_000, toFake: ['Date'] });
-    expect(team.lea.inbox.overview().statuses).toEqual([]);
-    vi.useRealTimers();
+  it('Given an answer in a thread, When its author deletes it, Then only it disappears from her copy at once', async () => {
+    const { ts } = team.slack.type(team.slack.channel, 'ULEA', 'שאלה');
+    for (const text of ['כן', 'לא']) team.slack.type(team.slack.channel, 'USARA', text, { thread_ts: ts });
+    const [, first] = await received(team.sara);
+    await team.sara.messenger.remove(first!.id);
+    expect(team.sara.messenger.messages().map((m) => m.text)).toEqual(['שאלה', 'לא']);
+  });
+
+  it('Given a message typed in the channel, When syncing, Then it arrives with names and links readable', async () => {
+    team.slack.type(team.slack.channel, 'URACHEL', 'היי <@USARA> ו-<@UOTHER>, <https://a.co/x?a=1&amp;b=2|כאן> <https://b.co> <!here> 1 &lt; 2');
+    expect(await received(team.sara)).toMatchObject([{ kind: 'message', to: ['all'], text: 'היי @שרה ו-@UOTHER, כאן (https://a.co/x?a=1&b=2) https://b.co @here 1 < 2' }]);
+  });
+
+  it('Given an answer typed in a thread, When syncing, Then it arrives as an answer, and later ones follow', async () => {
+    const question = await team.rachel.messenger.send('question', ['all'], 'מתי?');
+    const root = team.slack.channel.messages[0]!.ts;
+    team.slack.type(team.slack.channel, 'USARA', 'מחר', { thread_ts: root });
+    expect((await received(team.rachel)).at(-1)).toMatchObject({ kind: 'answer', text: 'מחר', replyTo: question.id, author: 'USARA' });
+    const requests = team.slack.callsTo('conversations.replies').length;
+    await team.rachel.messenger.sync();
+    expect(team.slack.callsTo('conversations.replies')).toHaveLength(requests);
+    team.slack.type(team.slack.channel, 'ULEA', 'או מחרתיים', { thread_ts: root });
+    expect((await received(team.rachel)).map((m) => m.text)).toEqual(['מתי?', 'מחר', 'או מחרתיים']);
+  });
+
+  it('Given personal talk in a private conversation, When syncing, Then it is neither shown nor saved, but answers to the project are', async () => {
+    const direct = team.slack.direct('URACHEL', 'USARA');
+    const personal = team.slack.type(direct, 'URACHEL', 'עניין אישי');
+    team.slack.type(direct, 'USARA', 'תשובה אישית', { thread_ts: personal.ts });
+    await team.rachel.messenger.send('question', ['sara'], 'מוזג?');
+    team.slack.type(direct, 'USARA', 'כן', { thread_ts: direct.messages.at(-1)!.ts });
+    expect((await received(team.rachel)).map((m) => m.text)).toEqual(['מוזג?', 'כן']);
+    const saved = team.rachel.local.names(`messages/T1-${'a1'.repeat(12)}`).map((n) => JSON.stringify(team.rachel.local.read(n)));
+    expect(saved.join()).toContain('מוזג?');
+    expect(saved.join()).not.toContain('אישי');
+  });
+
+  it('Given talks with people outside the team, When syncing, Then their history is never requested', async () => {
+    const outside = [team.slack.direct('URACHEL', 'UNOA'), team.slack.direct('URACHEL', 'USARA', 'UNOA'), team.slack.direct('URACHEL')];
+    await team.rachel.messenger.sync();
+    const asked = team.slack.callsTo('conversations.history').map((c) => c.params.channel);
+    for (const { id } of outside) expect(asked).not.toContain(id);
+  });
+
+  it('Given system notes and automated posts, When syncing, Then they are left out', async () => {
+    team.slack.type(team.slack.channel, 'URACHEL', 'joined', { subtype: 'channel_join' });
+    team.slack.type(team.slack.channel, '', 'build passed', { subtype: 'bot_message' });
+    team.slack.type(team.slack.channel, 'URACHEL', 'קובץ', { subtype: 'file_share' });
+    expect((await received(team.sara)).map((m) => m.text)).toEqual(['קובץ']);
+  });
+
+  it('Given an edited and a deleted message, When syncing, Then the local copy follows', async () => {
+    await team.rachel.messenger.send('message', ['all'], 'א');
+    await team.rachel.messenger.send('message', ['all'], 'ב');
+    expect(await received(team.sara)).toHaveLength(2);
+    team.slack.channel.messages.shift();
+    team.slack.channel.messages[0]!.text = 'ב מתוקן';
+    expect((await received(team.sara)).map((m) => m.text)).toEqual(['ב מתוקן']);
   });
 });

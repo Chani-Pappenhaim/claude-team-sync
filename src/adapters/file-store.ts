@@ -1,10 +1,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { LocalStore } from '../app/ports.ts';
+import { UserError } from '../core/errors.ts';
 
 const KEEP_MS = 30 * 24 * 60 * 60_000;
 const RENAME_ATTEMPTS = 20;
+const ABANDONED_MS = 30_000;
+const WAIT_MS = 45_000;
 
 export const defaultFolder = () => process.env.TEAM_SYNC_HOME || path.join(os.homedir(), '.claude-team-sync');
 
@@ -47,6 +51,21 @@ export class FileStore implements LocalStore {
     }
   }
 
+  remove(name: string): void {
+    fs.rmSync(this.file(name), { force: true });
+  }
+
+  /** Removes everything that was saved, and leaves files of other programs alone. */
+  clear(): void {
+    const isOurs = /\.(json|tmp)$/;
+    for (const { name } of this.entries().filter((e) => e.name !== 'app')) {
+      const target = path.join(this.folder, name);
+      if (isOurs.test(name)) fs.rmSync(target, { force: true });
+      else if (fs.statSync(target).isDirectory()) new FileStore(target).clear();
+    }
+    if (this.entries().length === 0) fs.rmSync(this.folder, { recursive: true, force: true });
+  }
+
   names(folder: string): string[] {
     try {
       return fs.readdirSync(path.join(this.folder, folder)).filter((f) => f.endsWith('.json')).map((f) => `${folder}/${f.slice(0, -5)}`);
@@ -60,17 +79,36 @@ export class FileStore implements LocalStore {
       fs.closeSync(fs.openSync(this.prepare(name), 'wx'));
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      // Windows reports a file that is just being removed as not permitted.
+      if (['EEXIST', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
       throw error;
     }
   }
 
-  prune(folder: string): void {
-    for (const name of this.names(folder)) {
-      const file = this.file(name);
-      const age = Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-      if (age > KEEP_MS) fs.rmSync(file, { force: true });
+  async exclusive<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const giveUpAt = Date.now() + WAIT_MS;
+    while (!this.claim(name)) {
+      if (this.age(name) > ABANDONED_MS) this.remove(name);
+      else if (Date.now() > giveUpAt) throw new UserError('Another program on this computer is still busy with team sync. Try again in a minute.');
+      else await sleep(50);
     }
+    try {
+      return await work();
+    } finally {
+      this.remove(name);
+    }
+  }
+
+  prune(folder: string): void {
+    for (const name of this.names(folder)) if (this.age(name) > KEEP_MS) this.remove(name);
+  }
+
+  private entries(): fs.Dirent[] {
+    return fs.existsSync(this.folder) ? fs.readdirSync(this.folder, { withFileTypes: true }) : [];
+  }
+
+  private age(name: string): number {
+    return Date.now() - (fs.statSync(this.file(name), { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
   }
 
   private file(name: string): string {

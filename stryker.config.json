@@ -3,11 +3,11 @@
   "mutate": [
     "src/core/**/*.ts",
     "src/app/**/*.ts",
-    "src/adapters/node-crypto.ts",
+    "src/adapters/slack-session.ts",
     "!src/app/ports.ts"
   ],
   "coverageAnalysis": "perTest",
-  "concurrency": 11,
+  "concurrency": 8,
   "ignoreStatic": true,
   "reporters": [
     "clear-text",

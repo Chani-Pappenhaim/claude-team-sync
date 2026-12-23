@@ -1,6 +1,6 @@
 {
   "name": "claude-team-sync",
-  "version": "0.1.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,6 +12,7 @@
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "mutation": "stryker run",
+    "package": "npm run build && node scripts/package.mjs",
     "check": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {

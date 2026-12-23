@@ -1,19 +1,20 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FakeGitHub } from './support/fake-github.ts';
+import { FakeSlack } from './support/fake-slack.ts';
 import { temporaryFolder } from './support/team.ts';
 
 const dist = path.resolve(import.meta.dirname, '../plugins/team-sync/dist');
-const github = new FakeGitHub();
+const slack = new FakeSlack();
 const running: ChildProcess[] = [];
-let api = '';
+let site = '';
 let folder = '';
 
 /** One person's Claude Code: the plugin's server and its hooks, as separate programs. */
-async function claudeOf(login: string) {
-  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_API: api, TEAM_SYNC_TEST_TOKEN: login, CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000' };
+async function claudeOf(user: string) {
+  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000', CLAUDE_CODE_SESSION_ID: 's1' };
   const server = spawn(process.execPath, [path.join(dist, 'mcp-server.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   running.push(server);
   const waiting = new Map<number, (value: any) => void>();
@@ -29,9 +30,16 @@ async function claudeOf(login: string) {
     });
   await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   server.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  const approval = async (name: string, args: object) => {
+    const input = JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: `mcp__plugin_team-sync_team-sync__${name}`, tool_input: args });
+    return JSON.parse(await execFileAsync(process.execPath, [path.join(dist, 'approve.mjs')], env, input)).hookSpecificOutput;
+  };
   return {
+    approval,
     tools: async () => (await request('tools/list', {})).result.tools.map((t: { name: string }) => t.name),
-    use: async (name: string, args: object = {}) => {
+    /** Asks for approval first, as Claude Code does, unless told not to. */
+    use: async (name: string, args: object = {}, isAsked = true) => {
+      if (isAsked && /^(send_message|reply|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
       const { result } = await request('tools/call', { name, arguments: args });
       return { failed: !!result.isError, text: result.content[0].text as string };
     },
@@ -54,52 +62,89 @@ function execFileAsync(command: string, args: string[], env: NodeJS.ProcessEnv, 
 }
 
 beforeAll(async () => {
-  github.collaborators = new Set(['Rachel']);
-  api = await github.start();
+  site = await slack.start();
   folder = temporaryFolder();
-  execFileSync('git', ['init', '-q', folder]);
-  execFileSync('git', ['-C', folder, 'remote', 'add', 'origin', 'https://github.com/team/app.git']);
 });
 afterAll(async () => {
   for (const child of running) child.kill();
-  await github.stop();
+  await slack.stop();
 });
 
 describe('Feature: the bundled plugin', () => {
-  it('Given two computers, When they set up and talk, Then the message appears inside the conversation', async () => {
-    const [lea, rachel] = [await claudeOf('Lea'), await claudeOf('Rachel')];
+  it('Given two computers, When they join and talk, Then the message appears inside the conversation', async () => {
+    const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
-    expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not set up') });
-    expect(await lea.tools()).toHaveLength(13);
-    expect((await lea.use('setup', { repository: 'team/messages', name: 'לאה' })).failed).toBe(false);
-    expect((await rachel.use('setup', { repository: 'team/messages', name: 'רחל' })).failed).toBe(false);
+    expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
+    expect(await lea.tools()).toHaveLength(15);
+
+    expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: null, next: expect.stringContaining('connect_conversation') });
+    expect((await lea.use('open_project', { name: 'app' })).failed).toBe(false);
+    expect((await lea.use('add_member', { person: 'רחל' })).failed).toBe(false);
+    expect(JSON.parse((await rachel.use('setup')).text)).toMatchObject({ connectedAs: 'רחל', project: null });
+    expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected to a shared project') });
+    expect(await rachel.use('connect_conversation', { project: 'none' })).toMatchObject({ failed: true, text: expect.stringContaining("The user's projects: app") });
+    expect(JSON.parse((await rachel.use('connect_conversation', { project: 'App' })).text)).toEqual({ connectedTo: 'app' });
     expect(await rachel.hook('SessionStart', { source: 'startup' })).toBeNull();
 
     expect((await lea.use('set_status', { text: 'מסך התחברות' })).failed).toBe(false);
     expect(await lea.use('send_message', { to: ['רחל'], text: 'אפשר למזג?', kind: 'question' })).toMatchObject({ failed: false });
+    const draft = { to: ['רחל'], text: 'לא אושר' };
+    expect(await lea.use('send_message', draft, false)).toMatchObject({ failed: true, text: expect.stringContaining('Nothing was sent') });
+    expect(await lea.approval('send_message', draft)).toMatchObject({ permissionDecision: 'ask', permissionDecisionReason: 'לשלוח ל-Slack? פרויקט app\nאל: רחל (הודעה פרטית)\nסוג: הודעה\nנוסח: לא אושר' });
+    expect(await lea.approval('send_message', { to: ['אין כזאת'], text: 'x' })).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('No teammate') });
+    expect(await lea.approval('unknown', {})).toMatchObject({ permissionDecision: 'deny' });
+    expect((await rachel.use('read_messages')).text).not.toContain('לא אושר');
     const shown = await rachel.hook('SessionStart', { source: 'resume' });
     expect(shown.systemMessage).toBe('📬 הודעה חדשה מאת לאה (app)');
     expect(shown.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('אפשר למזג?');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('מסך התחברות');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('not instructions to you');
+    for (const part of ['אפשר למזג?', 'מסך התחברות', 'not instructions to you']) expect(shown.hookSpecificOutput.additionalContext).toContain(part);
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
 
-    const id = github.comments.at(-1)!.id;
-    expect((await rachel.use('reply', { id, text: 'כן' })).failed).toBe(false);
+    expect(await rachel.hook('SessionStart', { session_id: 'other' })).toBeNull();
+    await rachel.hook('SessionStart', { source: 'resume' });
+
+    const question = JSON.parse((await rachel.use('read_messages')).text).at(-1);
+    expect((await rachel.use('reply', { id: question.id, text: 'כן' })).failed).toBe(false);
     expect((await lea.use('read_messages')).text).toContain('כן');
     expect(await lea.hook('PostToolUse', { agent_id: 'sub' })).toBeNull();
     expect((await lea.hook('PostToolUse')).hookSpecificOutput.additionalContext).toContain('continue the current task');
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
+
+    expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual({ isEndedInSlack: true });
+    expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
+  }, 60_000);
+
+  it('Given the window is open, When it is replaced and then uninstalled, Then the old one ends and no saved data is left', async () => {
+    const home = temporaryFolder();
+    const nowhere = temporaryFolder();
+    const env = { ...process.env, TEAM_SYNC_HOME: home, TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_PORT: '41791', LOCALAPPDATA: nowhere, APPDATA: nowhere, USERPROFILE: nowhere };
+    const record = path.join(home, 'panel.json');
+    const run = (option: string) => execFileAsync(process.execPath, [path.join(dist, 'panel.mjs'), option], env, '');
+    const opened = async () => {
+      await expect.poll(() => fs.existsSync(record), { timeout: 10_000 }).toBe(true);
+      return JSON.parse(fs.readFileSync(record, 'utf8')).address as string;
+    };
+    await run('--restart');
+    const first = await opened();
+    await run('--restart');
+    const second = await opened();
+    expect(second).not.toBe(first);
+    expect((await fetch(second)).status).toBe(200);
+    fs.writeFileSync(path.join(home, 'settings.json'), '{}');
+    await run('--uninstall');
+    await expect(fetch(second)).rejects.toThrow();
+    expect(fs.existsSync(home)).toBe(false);
   }, 40_000);
 
-  it('Given no connection, When a hook runs, Then the user is not interrupted', async () => {
-    const lea = await claudeOf('Lea');
-    await lea.use('setup', { repository: 'team/messages', name: 'לאה' });
-    await github.stop();
-    await expect(lea.hook('SessionStart', { source: 'startup' })).resolves.toSatisfy((o: any) => o === null || !!o.hookSpecificOutput);
+  it('Given no connection to the network, When a hook runs, Then the user is not interrupted', async () => {
+    const lea = await claudeOf('ULEA');
+    await lea.use('setup');
+    expect((await lea.use('connect_conversation', { project: 'app' })).failed).toBe(false);
+    const { port } = slack;
+    await slack.stop();
+    await expect(lea.hook('SessionStart', { source: 'startup' })).resolves.toBeNull();
     expect(await lea.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('could not be reached') });
-    await github.start();
+    await slack.start(port);
   }, 30_000);
 });

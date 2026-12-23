@@ -1,0 +1,124 @@
+import { escape, page } from '../adapters/join-pages.ts';
+import type { ConversationLinks } from '../app/links.ts';
+import type { Project, Settings } from '../app/ports.ts';
+import type { Member, Person } from '../core/team.ts';
+import type { ConversationFolder } from './conversations.ts';
+
+/** Every address starts with the panel's private key. */
+export interface Links {
+  base: string;
+}
+
+const inProject = ({ base }: Links, { id }: Project, action = '') => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
+const form = (action: string, content: string) => `<form method="post" action="${escape(action)}">${content}</form>`;
+const back = ({ base }: Links) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים</a></p>`;
+const note = (text: string | null) => (text ? `<p class="note" role="status">${escape(text)}</p>` : '');
+const name = (text: string) => `<bdi>${escape(text)}</bdi>`;
+
+const people = (list: Person[], type: 'checkbox' | 'radio') => `<fieldset class="people">${list
+  .map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === 'radio' ? ' required' : ''}> <span>${name(p.name)}</span></label>`)
+  .join('')}</fieldset>`;
+
+export const startPage = ({ base }: Links, isUpdate: boolean) => page(isUpdate ? 'יש גרסה חדשה' : 'הצטרפות לצוות', `
+  <p>${isUpdate ? 'לחיצה אחת מעדכנת את תיאום הצוות בקלוד.' : 'לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack.'}</p>
+  ${form(`${base}/join`, `<button class="button">${isUpdate ? 'עדכון' : 'הצטרפות'}</button>`)}
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד.</p>`);
+
+/** Moves on to Slack by itself, with a button in case the browser does not. */
+export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
+  <p>עוד רגע ייפתח דף האישור של Slack. לוחצים שם <bdi>Allow</bdi> וחוזרים לכאן לבד.</p>
+  <a class="button" href="${escape(address)}">מעבר ל-Slack</a>`, undefined, `<meta http-equiv="refresh" content="1;url=${escape(address)}">`);
+
+export interface ProjectState {
+  project: Project;
+  /** How many conversations and whole folders of this person are connected. */
+  conversations: number;
+  folders: number;
+}
+
+function connected({ conversations, folders }: ProjectState): string {
+  const parts = [
+    ...(conversations > 0 ? [conversations === 1 ? 'שיחה אחת' : `${conversations} שיחות`] : []),
+    ...(folders > 0 ? [folders === 1 ? 'תיקייה אחת' : `${folders} תיקיות`] : []),
+  ];
+  return parts.length > 0 ? `מחוברות אצלך: ${parts.join(folders === 1 ? ' ו' : ' ו-')}` : 'עוד לא חיברת שיחות';
+}
+
+const projectName = (label: string) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
+
+export function homePage(links: Links, settings: Settings, projects: ProjectState[], message: string | null): string {
+  const row = (state: ProjectState) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
+    <div class="actions"><a class="quiet" href="${inProject(links, state.project, 'connect')}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
+  const list = projects.length > 0
+    ? `<ul class="rows">${projects.map(row).join('')}</ul>`
+    : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
+  return page('הפרויקטים המשותפים', `${note(message)}
+  <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
+  ${list}
+  <details class="group"${projects.length === 0 ? ' open' : ''}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
+  <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
+  <p class="group"><a class="quiet" href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
+  <details class="soft"><summary>התנתקות</summary><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</details>`);
+}
+
+export function askPage(links: Links, list: Person[]): string {
+  return page('בקשה להצטרף', `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
+  ${list.length > 0 ? form(`${links.base}/ask`, `${projectName('לאיזה פרויקט?')}<p>מי ראש הצוות?</p>${people(list, 'radio')}<button class="button">שליחת בקשה</button>`) : '<p>אין עוד בנות בסביבת העבודה הזאת.</p>'}${back(links)}`);
+}
+
+/** Lets the person choose which of her own conversations belong to the project. */
+export function connectPage(links: Links, project: Project, folders: ConversationFolder[], chosen: ConversationLinks, message: string | null): string {
+  const isOurs = (linked: Project | null) => linked?.id === project.id;
+  const elsewhere = (linked: Project | null) => (linked && !isOurs(linked) ? ` <small>(עכשיו ב-${name(linked.name)})</small>` : '');
+  const choice = (kind: 'conversation' | 'folder', value: string, label: string, linked: Project | null) =>
+    `<label${kind === 'folder' ? ' class="all"' : ''}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? ' checked' : ''}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
+  const group = ({ folder, conversations }: ConversationFolder, at: number) => {
+    const ofFolder = folder === null ? null : chosen.projectOfFolder(folder);
+    const isOpen = at === 0 || isOurs(ofFolder) || conversations.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+    const title = folder === null ? 'שיחות בלי תיקייה' : name(folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder);
+    const count = conversations.length === 1 ? 'שיחה אחת' : `${conversations.length} שיחות`;
+    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people">${
+      folder === null ? '' : choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofFolder)}${
+      conversations.map((c) => choice('conversation', c.id, name(c.title), chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
+  };
+  const list = folders.length > 0
+    ? form(inProject(links, project, 'connect'), `${folders.map(group).join('')}<button class="button">שמירה</button>`)
+    : '<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>';
+  return page('חיבור שיחות', `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
+  <p class="note">השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות, אחרי שתאשרי את הנוסח ואת הנמענות.</p>
+  ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
+}
+
+export interface TeamState {
+  project: Project;
+  members: Member[];
+  user: string;
+  opener: string;
+}
+
+export function teamPage(links: Links, { project, members, user, opener }: TeamState, message: string | null): string {
+  const isLead = members.some((m) => m.id === user && m.isLead);
+  const hidden = (m: Member) => `<input type="hidden" name="person" value="${escape(m.id)}">`;
+  const manage = (m: Member) => {
+    if (!isLead || m.id === user || m.id === opener) return '';
+    const role = user === opener
+      ? form(inProject(links, project, 'role'), `${hidden(m)}<input type="hidden" name="lead" value="${m.isLead ? 'no' : 'yes'}"><button class="quiet">${m.isLead ? 'ביטול ראש צוות' : 'מינוי לראש צוות'}</button>`)
+      : '';
+    return `<details><summary>ניהול</summary><div class="actions">${role}${form(inProject(links, project, 'remove'), `${hidden(m)}<button class="quiet">הסרה מהצוות</button>`)}</div></details>`;
+  };
+  const row = (m: Member) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? 'ראש צוות' : ''}</span></div>${manage(m)}</li>`;
+  return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join('')}</ul>
+  <p><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a></p>
+  ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
+  <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
+}
+
+export function addPage(links: Links, project: Project, list: Person[]): string {
+  return page('צירוף בנות', `<p>את מי לצרף ל-${name(project.name)}?</p>
+  ${list.length > 0 ? form(inProject(links, project, 'add'), `${people(list, 'checkbox')}<button class="button">צירוף</button>`) : '<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>'}
+  <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
+}
+
+export const byePage = ({ base }: Links) => page('התנתקת', `<p>החיבור ל-Slack נמחק מהמחשב הזה.</p>${form(`${base}/join`, '<button class="quiet">חיבור מחדש</button>')}`);
+
+export const errorPage = ({ base }: Links, text: string) => page('משהו לא הסתדר', `<p class="note">${escape(text)}</p><a class="button" href="${base}/">ניסיון נוסף</a>`);
