@@ -163,9 +163,34 @@ describe('Feature: managing the team from the window', () => {
     expect(team.slack.channel.members).toEqual(['ULEA', 'URACHEL', 'UNOA']);
   });
 
+  it('Given a team, When the lead marks several members, Then they are removed together', async () => {
+    await open(team.lea);
+    expect(await see(inProject())).toContain('הסרת כמה בנות');
+    const list = await see(inProject('remove'));
+    expect(list).toContain('<legend>את מי להסיר מ-<bdi>app</bdi>?</legend>');
+    for (const id of ['URACHEL', 'USARA']) expect(list).toContain(`type="checkbox" name="person" value="${id}"`);
+    expect(list).not.toContain('value="ULEA"');
+    expect(await press(inProject('remove'))).toContain('לא נבחר אף אחד');
+    expect(await press(inProject('remove'), [['person', 'URACHEL'], ['person', 'USARA']])).toContain('רחל ושרה כבר לא בצוות.');
+    expect(team.slack.channel.members).toEqual(['ULEA']);
+    expect(await see(inProject())).not.toContain('הסרת כמה בנות');
+    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+  });
+
+  it('Given Slack refuses one of them, When several are removed, Then the others are removed and she is told', async () => {
+    await open(team.lea);
+    team.slack.refuseNext.set('conversations.kick', 'cant_kick_from_channel');
+    const page = await press(inProject('remove'), [['person', 'URACHEL'], ['person', 'USARA']]);
+    expect(page).toContain('שרה כבר לא בצוות. רחל לא הוסרה. Slack לא מאפשר');
+    expect(team.slack.channel.members).toEqual(['ULEA', 'URACHEL']);
+  });
+
   it('Given a member, When she looks at the team, Then she has no managing buttons, and a direct attempt is refused', async () => {
     await open(team.rachel);
-    expect(await see(inProject())).not.toMatch(/ניהול|class="button"/);
+    expect(await see(inProject())).not.toMatch(/ניהול|הסרת|class="button"/);
+    expect(await see(inProject('remove'))).toContain('אין בצוות בנות שאפשר להסיר');
+    expect(await press(inProject('remove'), [['person', 'USARA']])).toContain('שרה לא הוסרה');
+    expect(team.slack.channel.members).toContain('USARA');
     expect(await press(inProject('add'), [['person', 'UNOA']])).toContain('הפעולה לא הושלמה');
     expect(team.slack.channel.members).not.toContain('UNOA');
   });

@@ -106,11 +106,18 @@ export interface TeamState {
   opener: string;
 }
 
-export function teamPage(links: Links, { project, members, user, opener }: TeamState, message: string | null): string {
+/** The members that this person may remove: a lead may remove anyone except herself and whoever opened the project. */
+function removable({ members, user, opener }: TeamState): Member[] {
+  return members.some((m) => m.id === user && m.isLead) ? members.filter((m) => m.id !== user && m.id !== opener) : [];
+}
+
+export function teamPage(links: Links, state: TeamState, message: string | null): string {
+  const { project, members, user, opener } = state;
+  const canRemove = removable(state);
   const isLead = members.some((m) => m.id === user && m.isLead);
   const hidden = (m: Member) => `<input type="hidden" name="person" value="${escape(m.id)}">`;
   const manage = (m: Member) => {
-    if (!isLead || m.id === user || m.id === opener) return '';
+    if (!canRemove.includes(m)) return '';
     const role = user === opener
       ? form(inProject(links, project, 'role'), `${hidden(m)}<input type="hidden" name="lead" value="${m.isLead ? 'no' : 'yes'}"><button class="quiet">${m.isLead ? 'ביטול ראש צוות' : 'מינוי לראש צוות'}</button>`)
       : '';
@@ -119,12 +126,22 @@ export function teamPage(links: Links, { project, members, user, opener }: TeamS
   const row = (m: Member) => `<li><div class="row"><strong>${name(m.name)}</strong><span>${m.isLead ? 'ראש צוות' : ''}</span></div>${manage(m)}</li>`;
   return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join('')}</ul>
   <p><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a></p>
-  ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
+  ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>${canRemove.length > 1 ? `<p class="soft"><a class="quiet" href="${inProject(links, project, 'remove')}">הסרת כמה בנות</a></p>` : ''}` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
   <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
 }
 
 export function addPage(links: Links, project: Project, list: Person[]): string {
   return page('צירוף בנות', `${list.length > 0 ? form(inProject(links, project, 'add'), `${people(`את מי לצרף ל-${name(project.name)}?`, list, 'checkbox')}<button class="button">צירוף</button>`) : '<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>'}
+  <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
+}
+
+export function removePage(links: Links, state: TeamState): string {
+  const { project } = state;
+  const list = removable(state);
+  return page('הסרת בנות', `${list.length > 0
+    ? form(inProject(links, project, 'remove'), `${people(`את מי להסיר מ-${name(project.name)}?`, list, 'checkbox')}<button class="button">הסרה מהצוות</button>`)
+    : '<p>אין בצוות בנות שאפשר להסיר.</p>'}
+  <p class="soft">מי שתוסר לא תקבל יותר הודעות של הפרויקט. אפשר לצרף אותה שוב בכל זמן.</p>
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 
