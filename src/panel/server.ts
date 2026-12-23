@@ -1,13 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
-import { RETURN_PATH, SCOPES } from '../adapters/slack-app.ts';
+import { RETURN_PATH } from '../adapters/slack-app.ts';
 import type { Connection } from '../adapters/slack-session.ts';
 import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
 import type { Project, Settings, TeamChat } from '../app/ports.ts';
 import type { Roster } from '../app/roster.ts';
 import type { ConversationLinks } from '../app/links.ts';
-import { openRoom, type RoomKind } from '../app/rooms.ts';
 import { newProject, projectsIn } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { addLabel } from '../core/message.ts';
@@ -16,11 +15,6 @@ import type { Installer } from '../adapters/claude-installer.ts';
 import * as pages from './pages.ts';
 
 const MAX_FORM = 100_000;
-/** A private channel between a person who asks to join and the lead. It belongs to no project, so it is never read. */
-const REQUESTS: RoomKind = { mark: 'team-sync request', name: 'team-request' };
-
-/** Whether she approved more than is needed now, with an earlier version. */
-const isOverPermitted = ({ permissions }: Settings) => !permissions || permissions.asked.some((scope) => !SCOPES.includes(scope));
 
 export interface PanelParts {
   site: string;
@@ -131,13 +125,13 @@ export class Panel {
 
   private async view(action: string, id: string, part: string): Promise<Step> {
     // Reloading the page that follows a button starts over.
-    if (action === 'join' || action === 'leave' || action === 'reconnect') return { goTo: '' };
+    if (action === 'join' || action === 'leave') return { goTo: '' };
     const settings = this.parts.settings();
     this.isReady ||= await this.parts.installer.isInstalled();
     if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };
     const message = this.message;
     this.message = null;
-    if (action === '') return { html: pages.homePage(this.links, { settings, projects: await this.projectStates(settings), message, isOverPermitted: isOverPermitted(settings) }) };
+    if (action === '') return { html: pages.homePage(this.links, settings, await this.projectStates(settings), message) };
     if (action === 'ask') return { html: pages.askPage(this.links, await this.others(settings, [])) };
     if (action !== 'project') return {};
     const project = await this.project(id);
@@ -148,7 +142,7 @@ export class Panel {
     const members = await roster.refresh();
     if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
     const state = { project, members, user: settings.user, opener: roster.opener() };
-    return { html: part === 'edit' ? pages.editPage(this.links, state, message) : pages.teamPage(this.links, state, message) };
+    return { html: part === 'remove' ? pages.removePage(this.links, state) : pages.teamPage(this.links, state, message) };
   }
 
   private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
@@ -163,14 +157,9 @@ export class Panel {
     }
     const settings = this.parts.settings();
     if (!settings) return {};
-    if (action === 'reconnect') {
-      // Slack adds new approvals to earlier ones, so the earlier one has to end first.
-      await this.parts.leave();
-      return this.join();
-    }
     if (action === 'open') return this.open(settings, form.get('name') ?? '');
     if (action === 'ask') {
-      await this.ask(settings, form.get('person') ?? '', newProject(form.get('name') ?? '').name);
+      await this.ask(form.get('person') ?? '', newProject(form.get('name') ?? '').name);
       return { goTo: '', message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן.' };
     }
     if (action !== 'project') return {};
@@ -189,10 +178,10 @@ export class Panel {
         return { goTo: team, message: form.has('person') ? 'הצירוף הושלם.' : 'לא נבחר אף אחד.' };
       }
       case 'remove':
-        return { goTo: `${team}/edit`, message: await this.dismiss(roster, form.getAll('person')) };
+        return { goTo: team, message: await this.dismiss(roster, form.getAll('person')) };
       case 'role':
         await roster.setLead(person, form.get('lead') === 'yes');
-        return { goTo: `${team}/edit`, message: 'התפקיד עודכן.' };
+        return { goTo: team, message: 'התפקיד עודכן.' };
       default:
         return {};
     }
@@ -236,10 +225,10 @@ export class Panel {
     return { goTo: `project/${project.id}/connect`, message: 'הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו.' };
   }
 
-  private async ask({ user }: Settings, person: string, projectName: string): Promise<void> {
+  private async ask(person: string, projectName: string): Promise<void> {
     const chat = this.parts.chat();
     const text = addLabel('אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון "הצוות שלי".', 'message', projectName);
-    await chat.post((await openRoom(chat, REQUESTS, user, [person])).id, { text, details: { v: 1, kind: 'message', project: 'request' } });
+    await chat.post(await chat.openDirect([person]), { text, details: { v: 1, kind: 'message', project: 'request' } });
   }
 
   private async project(id: string): Promise<Project> {

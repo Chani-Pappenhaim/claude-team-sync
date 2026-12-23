@@ -112,7 +112,7 @@ describe('Feature: staying connected', () => {
     const local = new FileStore(folder);
     const session = new SlackSession({ local, vault, site });
     const granted = slack.issueTokens('ULEA');
-    await session.save({ clientId: '1.2', accessToken: granted.access_token, refreshToken: granted.refresh_token, expiresAt: Date.now() + seconds * 1000 , scopes: []});
+    await session.save({ clientId: '1.2', accessToken: granted.access_token, refreshToken: granted.refresh_token, expiresAt: Date.now() + seconds * 1000 });
     return { session, granted, local, folder };
   }
   const renewals = () => slack.callsTo('oauth.v2.access');

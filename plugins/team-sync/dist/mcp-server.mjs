@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-dae31ad5.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-ec8f5f1e.mjs";
 import { CONNECT_FIRST, SETUP_FIRST, announcement, describeMessage } from "./present-120aae6b.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
@@ -19855,7 +19855,7 @@ async function watch() {
 					user
 				}, {
 					olderThanMs: CHECK_EVERY_MS * .8,
-					rooms: 1
+					directs: 1
 				}, (messages) => {
 					const title = announcement(messages);
 					if (title && windowsNotifications) showToast(title, `פרויקט ${project.name} · פתחי את קלוד קוד כדי לקרוא`);
@@ -19871,7 +19871,7 @@ async function watch() {
 serveStdio(() => {
 	const server = new McpServer({
 		name: "team-sync",
-		version: "0.8.0"
+		version: "0.7.0"
 	});
 	registerTools(server);
 	return server;

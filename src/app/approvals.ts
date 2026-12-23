@@ -40,7 +40,7 @@ export class Approvals {
     const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
     const nameOf = (id: string) => roster.known().find((m) => m.id === id)?.name ?? id;
     const isPublic = to.includes(EVERYONE);
-    const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(', ')}` : `${to.map(nameOf).join(', ')} (ערוץ פרטי, רק לכן)`;
+    const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(', ')}` : `${to.map(nameOf).join(', ')} (הודעה פרטית)`;
     local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
     local.prune('approvals');
     // The text comes last, so that nothing in it can pass for the lines above.

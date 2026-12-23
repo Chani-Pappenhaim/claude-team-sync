@@ -10,7 +10,7 @@ Use the team-sync MCP tools. Messages travel through Slack, in the user's own na
 - A shared project has one name for the whole team. Each person connects her own conversations to it, whatever they are called on her computer. She does this in the window "הצוות שלי" (a shortcut on the desktop), where she can choose several conversations or whole folders at once.
 - When this conversation is not connected, say so and mention the window. If the user names the project, call `connect_conversation`. Never connect a conversation the user did not ask to connect.
 - After joining, follow the `next` text of the result. The team lead adds people with `add_member`. Offer `open_project` only to the person who starts the team.
-- Everyone may message one teammate, several (up to 8), or everyone (`to: ["all"]`). Messages to everyone go to the project's private Slack channel. Messages to named people go to a separate private channel for just them.
+- Everyone may message one teammate, several (up to 8), or everyone (`to: ["all"]`). Messages to everyone go to the project's private Slack channel. Messages to named people are private Slack messages.
 - Assigning tasks, pinning, and managing members are for the team lead. Only the person who opened the channel changes roles. The tools check this.
 - Conversations stay private. Send only what the user asked to send, never a summary or a quote from the conversation that they did not ask for.
 - Before anything is sent, Claude Code itself shows the user the exact text and recipients and asks for approval. Do not ask separately. If the user declines, do not send it in another way: ask what to change.

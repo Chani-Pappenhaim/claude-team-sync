@@ -23,8 +23,8 @@ async function watch(): Promise<never> {
         const { messenger, inbox, project } = team.channel;
         const { user, windowsNotifications } = team.settings;
         watched = identity;
-        // One private channel per round keeps the whole team within Slack's limits.
-        watcher = new Watcher({ messenger, inbox, local, user }, { olderThanMs: CHECK_EVERY_MS * 0.8, rooms: 1 }, (messages) => {
+        // One private conversation per round keeps the whole team within Slack's limits.
+        watcher = new Watcher({ messenger, inbox, local, user }, { olderThanMs: CHECK_EVERY_MS * 0.8, directs: 1 }, (messages) => {
           const title = announcement(messages);
           if (title && windowsNotifications) showToast(title, `פרויקט ${project.name} · פתחי את קלוד קוד כדי לקרוא`);
         });
@@ -38,7 +38,7 @@ async function watch(): Promise<never> {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'team-sync', version: '0.8.0' });
+  const server = new McpServer({ name: 'team-sync', version: '0.7.0' });
   registerTools(server);
   return server;
 });

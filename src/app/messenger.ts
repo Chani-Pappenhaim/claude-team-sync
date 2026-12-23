@@ -1,15 +1,13 @@
-import { channelNameFor, describeRoom } from '../core/channel.ts';
 import { UserError } from '../core/errors.ts';
 import { addLabel, cleanText, EVERYONE, isForEveryone, MAX_TEXT, removeLabel, type Details, type MessageKind } from '../core/message.ts';
 import { requireLead, resolveRecipients, type Member } from '../core/team.ts';
 import { Conversations, secondsOf, type Located } from './conversations.ts';
 import { scopeOf } from './ports.ts';
-import { findRooms, openRoom, type Room, type RoomKind } from './rooms.ts';
 import type { Roster, TeamContext } from './roster.ts';
 
 const LEAD_KINDS: MessageKind[] = ['task', 'notice'];
 const MAX_NAMED = 8;
-const ROOMS_FRESH_MS = 60_000;
+const DIRECTS_FRESH_MS = 60_000;
 
 export interface TeamMessage {
   id: string;
@@ -26,13 +24,18 @@ export interface TeamMessage {
 export interface SyncOptions {
   /** Conversations checked more recently than this are skipped. */
   olderThanMs?: number;
-  /** How many private channels to check at most, longest waiting first. */
-  rooms?: number;
+  /** How many private conversations to check at most, longest waiting first. */
+  directs?: number;
 }
 
-interface Rooms {
+interface Direct {
+  id: string;
+  people: string[];
+}
+
+interface Directs {
   fetchedAt: number;
-  list: Room[];
+  list: Direct[];
 }
 
 const idOf = ({ conversation, entry }: Located) => `${conversation}-${entry.ts}`;
@@ -41,12 +44,12 @@ const idOf = ({ conversation, entry }: Located) => `${conversation}-${entry.ts}`
 export class Messenger {
   private readonly context: TeamContext & { roster: Roster };
   private readonly conversations: Conversations;
-  private readonly roomsName: string;
+  private readonly directsName: string;
 
   constructor(context: Messenger['context']) {
     this.context = context;
     this.conversations = new Conversations(context);
-    this.roomsName = `rooms/${scopeOf(context.settings, context.project)}`;
+    this.directsName = `directs/${scopeOf(context.settings, context.project)}`;
   }
 
   /** Turns names into the ids of teammates, looking again when a name is not known yet. */
@@ -73,16 +76,12 @@ export class Messenger {
     const to = await this.recipients(recipients);
     const checked = this.check(text);
     if (isForEveryone(to)) return this.post(kind, { id: await roster.channelId(), people: null }, checked);
-    return this.post(kind, await this.openRoom(to), checked);
+    return this.post(kind, await this.openDirect(to), checked);
   }
 
   /** Answers where the original was written: privately when it was private, and to everyone otherwise. */
   async reply(id: string, text: string): Promise<TeamMessage> {
     const { conversation, people, entry } = await this.find(id);
-    if (people && (await this.context.chat.memberIds(conversation)).sort().join() !== people.join()) {
-      await this.sync();
-      throw new UserError('Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.');
-    }
     const thread = { threadTs: entry.threadTs ?? entry.ts, replyTo: id };
     return this.post('answer', { id: conversation, people }, this.check(text), thread);
   }
@@ -102,15 +101,15 @@ export class Messenger {
     this.conversations.drop(conversation, entry.ts);
   }
 
-  /** Brings news from the project's channel and from its private channels. No other channel is ever read. */
-  async sync({ olderThanMs = 0, rooms: limit = Infinity }: SyncOptions = {}): Promise<void> {
+  /** Brings news from the project's channel and from private conversations within the team. */
+  async sync({ olderThanMs = 0, directs: limit = Infinity }: SyncOptions = {}): Promise<void> {
     const channel = await this.context.roster.channelId();
     const isDue = (id: string) => Date.now() - this.conversations.fetchedAt(id) >= olderThanMs;
     if (isDue(channel)) await this.conversations.update(channel, null);
-    const rooms = await this.teamRooms(limit === Infinity ? olderThanMs : ROOMS_FRESH_MS);
-    this.conversations.keepOnly([channel, ...rooms.map((r) => r.id)]);
-    const waiting = rooms
-      .filter((r) => isDue(r.id))
+    const directs = await this.teamDirects(limit === Infinity ? olderThanMs : DIRECTS_FRESH_MS);
+    this.conversations.keepOnly([channel, ...directs.map((d) => d.id)]);
+    const waiting = directs
+      .filter((d) => isDue(d.id))
       .sort((a, b) => this.conversations.fetchedAt(a.id) - this.conversations.fetchedAt(b.id));
     for (const { id, people } of waiting.slice(0, limit)) await this.conversations.update(id, people);
   }
@@ -170,28 +169,26 @@ export class Messenger {
     };
   }
 
-  private get roomKind(): RoomKind {
-    const { project } = this.context;
-    return { mark: describeRoom(project), name: channelNameFor(project.name) };
-  }
-
-  private async openRoom(to: string[]): Promise<Room> {
+  private async openDirect(to: string[]): Promise<Direct> {
     if (to.length > MAX_NAMED) throw new UserError(`A private message can go to up to ${MAX_NAMED} people. Write to everyone instead.`);
     const { chat, local, settings } = this.context;
-    const room = await openRoom(chat, this.roomKind, settings.user, to);
-    const saved = local.read<Rooms>(this.roomsName) ?? { fetchedAt: 0, list: [] };
-    if (!saved.list.some((r) => r.id === room.id)) local.write(this.roomsName, { ...saved, list: [...saved.list, room] });
-    return room;
+    const direct = { id: await chat.openDirect(to), people: [...to, settings.user].sort() };
+    const saved = local.read<Directs>(this.directsName) ?? { fetchedAt: 0, list: [] };
+    if (!saved.list.some((d) => d.id === direct.id)) local.write(this.directsName, { ...saved, list: [...saved.list, direct] });
+    return direct;
   }
 
-  /** Private channels of this project in which every person is on the team. */
-  private async teamRooms(freshMs: number): Promise<Room[]> {
-    const { chat, local, roster } = this.context;
-    const saved = local.read<Rooms>(this.roomsName);
+  /** Private conversations in which every participant is on the team. */
+  private async teamDirects(freshMs: number): Promise<Direct[]> {
+    const { chat, local, roster, settings } = this.context;
+    const saved = local.read<Directs>(this.directsName);
     const isFresh = saved && Date.now() - saved.fetchedAt < freshMs;
-    const list = isFresh ? saved.list : await findRooms(chat, this.roomKind);
-    if (!isFresh) local.write(this.roomsName, { fetchedAt: Date.now(), list } satisfies Rooms);
+    const list = isFresh ? saved.list : await Promise.all((await chat.directConversations()).map(async ({ id, person }) => ({
+      id,
+      people: person ? [person, settings.user].sort() : (saved?.list.find((d) => d.id === id)?.people ?? (await chat.memberIds(id)).sort()),
+    })));
+    if (!isFresh) local.write(this.directsName, { fetchedAt: Date.now(), list } satisfies Directs);
     const team = roster.known().map((m) => m.id);
-    return list.filter(({ people }) => people.length > 1 && people.every((id) => team.includes(id)));
+    return list.filter(({ people }) => new Set(people).size > 1 && people.every((id) => team.includes(id)));
   }
 }

@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
+import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-ec8f5f1e.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
@@ -19,10 +19,10 @@ async function refresh({ channel }, event) {
 	if (event === "PostToolUse" || !channel) return;
 	const work = channel.messenger.sync(event === "SessionStart" ? {
 		olderThanMs: RECENT_MS,
-		rooms: 5
+		directs: 5
 	} : {
 		olderThanMs: STALE_MS,
-		rooms: 1
+		directs: 1
 	});
 	await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
 }

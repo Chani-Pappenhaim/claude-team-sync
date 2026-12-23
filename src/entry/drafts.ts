@@ -3,7 +3,7 @@ import type { Draft } from '../app/approvals.ts';
 import { EVERYONE } from '../core/message.ts';
 
 const text = z.string().describe('The text, in the language the user writes in');
-const recipients = z.array(z.string()).min(1).describe('Names or Slack usernames, or ["all"] for the whole team. Named people receive it in a separate private channel for just them.');
+const recipients = z.array(z.string()).min(1).describe('Names or Slack usernames, or ["all"] for the whole team. Named people receive it as a private Slack message.');
 
 const sending = <T extends z.ZodObject>(inputSchema: T, draft: (input: z.output<T>) => Draft) => ({ inputSchema, draft: (input: unknown) => draft(inputSchema.parse(input)) });
 

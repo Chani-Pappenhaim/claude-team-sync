@@ -6190,19 +6190,6 @@ var FileStore = class FileStore {
 		return target;
 	}
 };
-// src/adapters/slack-app.ts
-/** The team's Slack app. This identifier is public by design and is not a secret. */
-const CLIENT_ID = "12894674054374.12991973303617";
-/** Must match the return address and the permissions in slack/app-manifest.json. */
-const RETURN_PORT = 41789;
-const RETURN_PATH = "/slack";
-const SCOPES = [
-	"chat:write",
-	"groups:read",
-	"groups:write",
-	"groups:history",
-	"users:read"
-];
 // src/adapters/certificates.ts
 let isReady = false;
 /** Accepts certificates installed in the operating system, as content filters need. */
@@ -6447,10 +6434,10 @@ var SlackChat = class {
 	async people() {
 		return (await this.pages("users.list", {}, object({ members: array(person) }), (p) => p.members)).map(toPerson).filter((p) => p !== null);
 	}
-	async addToChannel(id, people) {
+	async addToChannel(id, user) {
 		await this.call("conversations.invite", {
 			channel: id,
-			users: people.join(",")
+			users: user
 		});
 	}
 	async removeFromChannel(id, user) {
@@ -6458,6 +6445,22 @@ var SlackChat = class {
 			channel: id,
 			user
 		});
+	}
+	async directConversations() {
+		const page = object({ channels: array(object({
+			id: string(),
+			user: string().optional()
+		})) });
+		return (await this.pages("users.conversations", {
+			types: "im,mpim",
+			exclude_archived: "true"
+		}, page, (p) => p.channels)).map((c) => ({
+			id: c.id,
+			person: c.user ?? null
+		}));
+	}
+	async openDirect(people) {
+		return object({ channel: object({ id: string() }) }).parse(await this.call("conversations.open", { users: people.join(",") })).channel.id;
 	}
 	async history(conversation, { since, limit }) {
 		const page = object({
@@ -6559,28 +6562,24 @@ const connectionSchema = object({
 	clientId: string(),
 	accessToken: string(),
 	refreshToken: string(),
-	expiresAt: number(),
-	/** The permissions that Slack gave. */
-	scopes: array(string()).default([])
+	expiresAt: number()
 });
 const grant = object({
 	access_token: string(),
 	refresh_token: string(),
-	expires_in: number(),
-	scope: string().default("")
+	expires_in: number()
 });
 const grantAnswer = union([object({ authed_user: grant }).transform((a) => a.authed_user), grant]);
 /** Reads the tokens from Slack's answer to a sign-in or a renewal. */
 function connectionFrom(clientId, answer) {
 	const found = grantAnswer.safeParse(answer);
 	if (!found.success) throw new UserError("Slack did not return a renewable connection. Check that token rotation is on in the Slack app.");
-	const { access_token: accessToken, refresh_token: refreshToken, expires_in, scope } = found.data;
+	const { access_token: accessToken, refresh_token: refreshToken, expires_in } = found.data;
 	return {
 		clientId,
 		accessToken,
 		refreshToken,
-		expiresAt: Date.now() + expires_in * 1e3,
-		scopes: scope.split(",").filter(Boolean)
+		expiresAt: Date.now() + expires_in * 1e3
 	};
 }
 /** The last opened record, so that it is not opened again for every request. */
@@ -6659,9 +6658,6 @@ const STYLE = `
   .rows > li { margin: 0; padding: 14px 0; border-top: 1px solid var(--line); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .actions + .button { margin-top: 16px; }
-  .people .row { flex-wrap: nowrap; min-height: 52px; border-top: 1px solid var(--line); }
-  .people .row label { flex: 1; overflow-wrap: anywhere; }
   .people { max-height: 300px; overflow: auto; margin: 0 0 16px; padding: 0; border: 0; }
   .people legend { padding: 0; margin-bottom: 8px; }
   .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -6690,7 +6686,7 @@ const joinPage = (address) => page("הצטרפות לצוות", `
     <li>לוחצים <bdi>Allow</bdi>, וזהו.</li>
   </ul>
   <a class="button" href="${escape(address)}">התחברות ל-Slack</a>
-  <p class="soft">ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
+  <p class="soft">ההודעות נשלחות בשמך. שיחות אישיות ב-Slack לא נשמרות ולא מוצגות לקלוד. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
 function welcomePage({ name, workspaceName, projectName, isInChannel }) {
 	const project = projectName && `<bdi>${escape(projectName)}</bdi>`;
 	const next = !project ? "<p>נשאר לחבר את השיחות שלך לפרויקט של הצוות. עושים את זה בחלון \"הצוות שלי\", מקיצור הדרך בשולחן העבודה.</p>" : isInChannel ? `<p>את כבר בצוות של ${project}. אפשר לחזור לקלוד ולכתוב למשל:</p><p class="say">מי עובדת על מה?</p>` : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p>`;
@@ -6700,6 +6696,25 @@ function welcomePage({ name, workspaceName, projectName, isInChannel }) {
 const problemPage = (isDeclined) => page(isDeclined ? "החיבור לא אושר" : "החיבור לא הושלם", `
   <p>${isDeclined ? "לא נשמר שום דבר." : "קלוד יסביר מה קרה."} כדי לנסות שוב, חוזרים לקלוד וכותבים:</p>
   <p class="say">תחברי אותי לצוות</p>`);
+// src/adapters/slack-app.ts
+/** The team's Slack app. This identifier is public by design and is not a secret. */
+const CLIENT_ID = "12894674054374.12991973303617";
+/** Must match the return address and the permissions in slack/app-manifest.json. */
+const RETURN_PORT = 41789;
+const RETURN_PATH = "/slack";
+const SCOPES = [
+	"chat:write",
+	"groups:read",
+	"groups:write",
+	"groups:history",
+	"im:read",
+	"im:write",
+	"im:history",
+	"mpim:read",
+	"mpim:write",
+	"mpim:history",
+	"users:read"
+];
 // src/adapters/slack-sign-in.ts
 const openWindowsBrowser = (address) => void execFile("rundll32", ["url.dll,FileProtocolHandler", address], () => {});
 function show(response, html) {
@@ -6845,7 +6860,7 @@ var Approvals = class {
 		const { local, project, roster, messenger } = this.parts;
 		const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
 		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
-		const audience = to.includes("all") ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
+		const audience = to.includes("all") ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (הודעה פרטית)`;
 		local.write(this.nameOf(draft), {
 			to,
 			at: Date.now()
@@ -6998,56 +7013,6 @@ var ConversationLinks = class {
 		};
 	}
 };
-// src/core/channel.ts
-const MAX_PURPOSE = 250;
-const MAX_NAME = 50;
-const DESCRIPTION = /^team-sync \[([0-9a-f]{24})\] "([^"]+)"(?: leads: ([\w ]+))?$/;
-/** A new shared project. Its name is free text, and its id is what ties everything together. */
-function newProject(name) {
-	const clean = name.replace(/[\p{C}"<>&]+/gu, " ").replace(/\s+/g, " ").trim();
-	if (!clean) throw new UserError("The project needs a name.");
-	if (clean.length > MAX_NAME) throw new UserError(`The project name is too long. Up to ${MAX_NAME} characters.`);
-	return {
-		id: randomBytes(12).toString("hex"),
-		name: clean
-	};
-}
-/** The channel description, which names the project and lists the appointed leads. */
-function describeChannel({ id, name }, leads) {
-	const text = `team-sync [${id}] "${name}"${leads.length > 0 ? ` leads: ${leads.join(" ")}` : ""}`;
-	if (text.length > MAX_PURPOSE) throw new UserError("There are too many team leads for one project.");
-	return text;
-}
-/** The description of a private channel for some of the project's team. */
-const describeRoom = ({ id, name }) => `team-sync private [${id}] "${name}"`;
-function projectOf({ purpose }) {
-	const [, id, name] = DESCRIPTION.exec(purpose) ?? [];
-	return id && name ? {
-		id,
-		name
-	} : null;
-}
-/** Finds the project's channel. The oldest wins when there are several. */
-function channelOf(channels, projectId) {
-	return channels.filter((c) => projectOf(c)?.id === projectId).sort((a, b) => a.createdAt - b.createdAt)[0] ?? null;
-}
-/** The shared projects behind these channels, by name. */
-function projectsIn(channels) {
-	const oldestFirst = [...channels].sort((a, b) => a.createdAt - b.createdAt).map(projectOf).filter((p) => p !== null);
-	return oldestFirst.filter((p, at) => oldestFirst.findIndex((other) => other.id === p.id) === at).sort((a, b) => a.name.localeCompare(b.name, "he"));
-}
-/** The channel's creator leads. Others lead only when the creator herself listed them. */
-function leadsOf({ creator, purpose, purposeSetBy }) {
-	const listed = purposeSetBy === creator ? DESCRIPTION.exec(purpose)?.[3]?.split(" ") ?? [] : [];
-	return [.../* @__PURE__ */ new Set([creator, ...listed])];
-}
-function channelNameFor(projectName) {
-	return `team-${projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "project"}`;
-}
-/** A name for a private channel between a few people. Slack allows up to 80 characters. */
-function roomNameFor(start, handles) {
-	return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-"))].join("-").slice(0, 70);
-}
 // src/core/team.ts
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function findPerson(people, nameOrHandle, missing) {
@@ -7101,7 +7066,7 @@ var Conversations = class {
 			}));
 		}).sort((a, b) => a.entry.ts < b.entry.ts ? -1 : 1);
 	}
-	/** Brings what is new, changed or deleted. */
+	/** Brings what is new, changed or deleted. Personal talk in a private conversation is never saved. */
 	async update(conversation, people) {
 		const { chat, local } = this.context;
 		const saved = this.saved(conversation) ?? {
@@ -7120,7 +7085,7 @@ var Conversations = class {
 			limit: saved.entries.length > 0 ? LIMIT : FIRST_LIMIT
 		});
 		const oldest = entries.reduce((min, e) => e.ts < min ? e.ts : min, hasMore ? "9" : since);
-		const kept = [...hasMore ? saved.entries.filter((e) => e.ts < oldest && e.ts > since) : [], ...entries];
+		const kept = [...hasMore ? saved.entries.filter((e) => e.ts < oldest && e.ts > since) : [], ...entries.filter((e) => people === null || this.isOurs(e))];
 		const threads = await this.bringThreads(conversation, kept, saved.threads);
 		local.write(this.file(conversation), {
 			people,
@@ -7174,6 +7139,9 @@ var Conversations = class {
 		};
 		return threads;
 	}
+	isOurs(entry) {
+		return entry.details?.project === this.context.project.id;
+	}
 	saved(conversation) {
 		return this.context.local.read(this.file(conversation));
 	}
@@ -7181,45 +7149,20 @@ var Conversations = class {
 		return `${this.folder}/${conversation}`;
 	}
 };
-// src/app/rooms.ts
-const isMarked = (mark) => (c) => c.purpose === mark && c.purposeSetBy === c.creator;
-/** The person's rooms of one kind, oldest first, with the people who are in them now. */
-async function findRooms(chat, { mark }) {
-	const marked = (await chat.myChannels()).filter(isMarked(mark)).sort((a, b) => a.createdAt - b.createdAt);
-	return Promise.all(marked.map(async ({ id }) => ({
-		id,
-		people: (await chat.memberIds(id)).sort()
-	})));
-}
-/** Finds the room with exactly these people, or opens one. Anyone in a room can add others, so it is checked every time. */
-async function openRoom(chat, kind, user, others) {
-	const people = [.../* @__PURE__ */ new Set([...others, user])].sort();
-	const existing = (await findRooms(chat, kind)).find((room) => room.people.join() === people.join());
-	if (existing) return existing;
-	const everyone = await chat.people();
-	const handles = people.map((id) => everyone.find((p) => p.id === id)?.handle ?? id);
-	const { id } = await chat.createChannel(roomNameFor(kind.name, handles));
-	await chat.setPurpose(id, kind.mark);
-	await chat.addToChannel(id, people.filter((p) => p !== user));
-	return {
-		id,
-		people
-	};
-}
 // src/app/messenger.ts
 const LEAD_KINDS = ["task", "notice"];
 const MAX_NAMED = 8;
-const ROOMS_FRESH_MS = 6e4;
+const DIRECTS_FRESH_MS = 6e4;
 const idOf = ({ conversation, entry }) => `${conversation}-${entry.ts}`;
 /** Sends and reads the messages of one project. */
 var Messenger = class {
 	context;
 	conversations;
-	roomsName;
+	directsName;
 	constructor(context) {
 		this.context = context;
 		this.conversations = new Conversations(context);
-		this.roomsName = `rooms/${scopeOf(context.settings, context.project)}`;
+		this.directsName = `directs/${scopeOf(context.settings, context.project)}`;
 	}
 	/** Turns names into the ids of teammates, looking again when a name is not known yet. */
 	async recipients(names) {
@@ -7244,15 +7187,11 @@ var Messenger = class {
 			id: await roster.channelId(),
 			people: null
 		}, checked);
-		return this.post(kind, await this.openRoom(to), checked);
+		return this.post(kind, await this.openDirect(to), checked);
 	}
 	/** Answers where the original was written: privately when it was private, and to everyone otherwise. */
 	async reply(id, text) {
 		const { conversation, people, entry } = await this.find(id);
-		if (people && (await this.context.chat.memberIds(conversation)).sort().join() !== people.join()) {
-			await this.sync();
-			throw new UserError("Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.");
-		}
 		const thread = {
 			threadTs: entry.threadTs ?? entry.ts,
 			replyTo: id
@@ -7278,14 +7217,14 @@ var Messenger = class {
 		await chat.remove(conversation, entry.ts);
 		this.conversations.drop(conversation, entry.ts);
 	}
-	/** Brings news from the project's channel and from its private channels. No other channel is ever read. */
-	async sync({ olderThanMs = 0, rooms: limit = 1e400 } = {}) {
+	/** Brings news from the project's channel and from private conversations within the team. */
+	async sync({ olderThanMs = 0, directs: limit = 1e400 } = {}) {
 		const channel = await this.context.roster.channelId();
 		const isDue = (id) => Date.now() - this.conversations.fetchedAt(id) >= olderThanMs;
 		if (isDue(channel)) await this.conversations.update(channel, null);
-		const rooms = await this.teamRooms(limit === 1e400 ? olderThanMs : ROOMS_FRESH_MS);
-		this.conversations.keepOnly([channel, ...rooms.map((r) => r.id)]);
-		const waiting = rooms.filter((r) => isDue(r.id)).sort((a, b) => this.conversations.fetchedAt(a.id) - this.conversations.fetchedAt(b.id));
+		const directs = await this.teamDirects(limit === 1e400 ? olderThanMs : DIRECTS_FRESH_MS);
+		this.conversations.keepOnly([channel, ...directs.map((d) => d.id)]);
+		const waiting = directs.filter((d) => isDue(d.id)).sort((a, b) => this.conversations.fetchedAt(a.id) - this.conversations.fetchedAt(b.id));
 		for (const { id, people } of waiting.slice(0, limit)) await this.conversations.update(id, people);
 	}
 	/** Everything this person may see in this project, oldest first, from the local copy. */
@@ -7348,41 +7287,84 @@ var Messenger = class {
 			isPrivate: people !== null
 		};
 	}
-	get roomKind() {
-		const { project } = this.context;
-		return {
-			mark: describeRoom(project),
-			name: channelNameFor(project.name)
-		};
-	}
-	async openRoom(to) {
+	async openDirect(to) {
 		if (to.length > MAX_NAMED) throw new UserError(`A private message can go to up to ${MAX_NAMED} people. Write to everyone instead.`);
 		const { chat, local, settings } = this.context;
-		const room = await openRoom(chat, this.roomKind, settings.user, to);
-		const saved = local.read(this.roomsName) ?? {
+		const direct = {
+			id: await chat.openDirect(to),
+			people: [...to, settings.user].sort()
+		};
+		const saved = local.read(this.directsName) ?? {
 			fetchedAt: 0,
 			list: []
 		};
-		if (!saved.list.some((r) => r.id === room.id)) local.write(this.roomsName, {
+		if (!saved.list.some((d) => d.id === direct.id)) local.write(this.directsName, {
 			...saved,
-			list: [...saved.list, room]
+			list: [...saved.list, direct]
 		});
-		return room;
+		return direct;
 	}
-	/** Private channels of this project in which every person is on the team. */
-	async teamRooms(freshMs) {
-		const { chat, local, roster } = this.context;
-		const saved = local.read(this.roomsName);
+	/** Private conversations in which every participant is on the team. */
+	async teamDirects(freshMs) {
+		const { chat, local, roster, settings } = this.context;
+		const saved = local.read(this.directsName);
 		const isFresh = saved && Date.now() - saved.fetchedAt < freshMs;
-		const list = isFresh ? saved.list : await findRooms(chat, this.roomKind);
-		if (!isFresh) local.write(this.roomsName, {
+		const list = isFresh ? saved.list : await Promise.all((await chat.directConversations()).map(async ({ id, person }) => ({
+			id,
+			people: person ? [person, settings.user].sort() : saved?.list.find((d) => d.id === id)?.people ?? (await chat.memberIds(id)).sort()
+		})));
+		if (!isFresh) local.write(this.directsName, {
 			fetchedAt: Date.now(),
 			list
 		});
 		const team = roster.known().map((m) => m.id);
-		return list.filter(({ people }) => people.length > 1 && people.every((id) => team.includes(id)));
+		return list.filter(({ people }) => new Set(people).size > 1 && people.every((id) => team.includes(id)));
 	}
 };
+// src/core/channel.ts
+const MAX_PURPOSE = 250;
+const MAX_NAME = 50;
+const DESCRIPTION = /^team-sync \[([0-9a-f]{24})\] "([^"]+)"(?: leads: ([\w ]+))?$/;
+/** A new shared project. Its name is free text, and its id is what ties everything together. */
+function newProject(name) {
+	const clean = name.replace(/[\p{C}"<>&]+/gu, " ").replace(/\s+/g, " ").trim();
+	if (!clean) throw new UserError("The project needs a name.");
+	if (clean.length > MAX_NAME) throw new UserError(`The project name is too long. Up to ${MAX_NAME} characters.`);
+	return {
+		id: randomBytes(12).toString("hex"),
+		name: clean
+	};
+}
+/** The channel description, which names the project and lists the appointed leads. */
+function describeChannel({ id, name }, leads) {
+	const text = `team-sync [${id}] "${name}"${leads.length > 0 ? ` leads: ${leads.join(" ")}` : ""}`;
+	if (text.length > MAX_PURPOSE) throw new UserError("There are too many team leads for one project.");
+	return text;
+}
+function projectOf({ purpose }) {
+	const [, id, name] = DESCRIPTION.exec(purpose) ?? [];
+	return id && name ? {
+		id,
+		name
+	} : null;
+}
+/** Finds the project's channel. The oldest wins when there are several. */
+function channelOf(channels, projectId) {
+	return channels.filter((c) => projectOf(c)?.id === projectId).sort((a, b) => a.createdAt - b.createdAt)[0] ?? null;
+}
+/** The shared projects behind these channels, by name. */
+function projectsIn(channels) {
+	const oldestFirst = [...channels].sort((a, b) => a.createdAt - b.createdAt).map(projectOf).filter((p) => p !== null);
+	return oldestFirst.filter((p, at) => oldestFirst.findIndex((other) => other.id === p.id) === at).sort((a, b) => a.name.localeCompare(b.name, "he"));
+}
+/** The channel's creator leads. Others lead only when the creator herself listed them. */
+function leadsOf({ creator, purpose, purposeSetBy }) {
+	const listed = purposeSetBy === creator ? DESCRIPTION.exec(purpose)?.[3]?.split(" ") ?? [] : [];
+	return [.../* @__PURE__ */ new Set([creator, ...listed])];
+}
+function channelNameFor(projectName) {
+	return `team-${projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "project"}`;
+}
 // src/app/roster.ts
 const FRESH_MS = 3e5;
 const NAMES_FRESH_MS = 864e5;
@@ -7461,7 +7443,7 @@ var Roster = class {
 		requireLead(members, settings.user, "add teammates");
 		const person = findPerson(await chat.people(), nameOrHandle, (wanted) => `Nobody called "${wanted}" is in the Slack workspace. Invite them to the workspace in Slack first.`);
 		if (members.some((m) => m.id === person.id)) throw new UserError(`${person.name} is already on the team.`);
-		await chat.addToChannel(this.snapshot().channel.id, [person.id]);
+		await chat.addToChannel(this.snapshot().channel.id, person.id);
 		await this.refresh();
 		return person;
 	}
@@ -7559,12 +7541,8 @@ async function remember(connection, windowsNotifications = false) {
 		workspace,
 		workspaceName,
 		user,
-		windowsNotifications,
 		name: (await chat.person(user))?.name ?? user,
-		permissions: {
-			asked: SCOPES,
-			given: connection.scopes
-		}
+		windowsNotifications
 	};
 	local.write(SETTINGS, settings);
 	return settings;
@@ -7634,4 +7612,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && openProject(settings, project, timeoutMs)
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, SCOPES, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
+export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };

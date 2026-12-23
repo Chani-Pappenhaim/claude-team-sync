@@ -1,6 +1,6 @@
 # team-sync
 
-Lets teammates who work on the same project, each in their own Claude Code, send updates, ask questions and see who is working on what. Each person connects her own conversations to a shared project. The project has a private Slack channel, and messages to named people go to a separate private channel for just them. No other Slack conversation is read.
+Lets teammates who work on the same project, each in their own Claude Code, send updates, ask questions and see who is working on what. Each person connects her own conversations to a shared project. The project has a private Slack channel, and messages to named people are private Slack messages.
 
 ```
 claude plugin install team-sync --marketplace Chani-Pappenhaim/claude-team-sync

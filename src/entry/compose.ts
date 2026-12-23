@@ -2,7 +2,6 @@ import path from 'node:path';
 import { ClaudeInstaller, REPOSITORY } from '../adapters/claude-installer.ts';
 import { claudeProjectOf } from '../adapters/claude-records.ts';
 import { defaultFolder, FileStore } from '../adapters/file-store.ts';
-import { SCOPES } from '../adapters/slack-app.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
 import { SlackSession, type Connection } from '../adapters/slack-session.ts';
@@ -71,11 +70,7 @@ export async function remember(connection: Connection, windowsNotifications = fa
   await session.save(connection);
   const chat = openChat();
   const { user, workspace, workspaceName } = await chat.whoAmI();
-  const settings: Settings = {
-    workspace, workspaceName, user, windowsNotifications,
-    name: (await chat.person(user))?.name ?? user,
-    permissions: { asked: SCOPES, given: connection.scopes },
-  };
+  const settings = { workspace, workspaceName, user, name: (await chat.person(user))?.name ?? user, windowsNotifications };
   local.write(SETTINGS, settings);
   return settings;
 }

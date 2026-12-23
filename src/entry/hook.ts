@@ -17,7 +17,7 @@ type HookInput = z.infer<typeof inputSchema>;
 /** Updates the local copy, giving up quietly when the network is slow or absent. */
 async function refresh({ channel }: Team, event: HookInput['hook_event_name']): Promise<void> {
   if (event === 'PostToolUse' || !channel) return;
-  const work = channel.messenger.sync(event === 'SessionStart' ? { olderThanMs: RECENT_MS, rooms: 5 } : { olderThanMs: STALE_MS, rooms: 1 });
+  const work = channel.messenger.sync(event === 'SessionStart' ? { olderThanMs: RECENT_MS, directs: 5 } : { olderThanMs: STALE_MS, directs: 1 });
   await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
 }
 

@@ -14,7 +14,13 @@ export interface ChatEntry {
   thread: string | null;
 }
 
-/** The chat service that carries the team's messages, in private channels only. */
+export interface DirectConversation {
+  id: string;
+  /** The other person, or null when several people take part. */
+  person: string | null;
+}
+
+/** The chat service that carries the team's messages. */
 export interface TeamChat {
   myChannels(): Promise<Channel[]>;
   channel(id: string): Promise<Channel>;
@@ -24,8 +30,10 @@ export interface TeamChat {
   /** Null for an automated account. */
   person(id: string): Promise<Person | null>;
   people(): Promise<Person[]>;
-  addToChannel(channel: string, people: string[]): Promise<void>;
+  addToChannel(channel: string, person: string): Promise<void>;
   removeFromChannel(channel: string, person: string): Promise<void>;
+  directConversations(): Promise<DirectConversation[]>;
+  openDirect(people: string[]): Promise<string>;
   history(conversation: string, options: { since: string; limit: number }): Promise<{ entries: ChatEntry[]; hasMore: boolean }>;
   thread(conversation: string, ts: string): Promise<ChatEntry[]>;
   post(conversation: string, message: { text: string; details: Details; threadTs?: string }): Promise<ChatEntry>;
@@ -57,8 +65,6 @@ export interface Settings {
   user: string;
   name: string;
   windowsNotifications: boolean;
-  /** The permissions that she was asked for and those that Slack gave. Missing after joining with an early version. */
-  permissions?: { asked: string[]; given: string[] };
 }
 
 export type { Project };
