@@ -141,7 +141,8 @@ export class Panel {
     const roster = this.parts.roster(settings, project);
     const members = await roster.refresh();
     if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
-    return { html: pages.teamPage(this.links, { project, members, user: settings.user, opener: roster.opener() }, message) };
+    const state = { project, members, user: settings.user, opener: roster.opener() };
+    return { html: part === 'remove' ? pages.removePage(this.links, state) : pages.teamPage(this.links, state, message) };
   }
 
   private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
@@ -177,13 +178,29 @@ export class Panel {
         return { goTo: team, message: form.has('person') ? 'הצירוף הושלם.' : 'לא נבחר אף אחד.' };
       }
       case 'remove':
-        return { goTo: team, message: `${(await roster.dismiss(person)).name} כבר לא בצוות.` };
+        return { goTo: team, message: await this.dismiss(roster, form.getAll('person')) };
       case 'role':
         await roster.setLead(person, form.get('lead') === 'yes');
         return { goTo: team, message: 'התפקיד עודכן.' };
       default:
         return {};
     }
+  }
+
+  /** Removes everyone who was chosen, also when one of them cannot be removed, and tells what happened. */
+  private async dismiss(roster: Roster, chosen: string[]): Promise<string> {
+    const removed: string[] = [];
+    const problems: string[] = [];
+    for (const person of chosen) {
+      const known = roster.known().find((m) => m.id === person)?.name ?? person;
+      try {
+        removed.push((await roster.dismiss(person)).name);
+      } catch (error) {
+        problems.push(`${known} לא הוסרה. ${explain(error)}`);
+      }
+    }
+    const done = removed.length > 0 ? [`${new Intl.ListFormat('he').format(removed)} כבר לא בצוות.`] : [];
+    return [...done, ...problems].join(' ') || 'לא נבחר אף אחד.';
   }
 
   private async join(): Promise<Step> {
