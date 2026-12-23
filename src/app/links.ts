@@ -10,12 +10,18 @@ export interface Conversation {
 interface Saved {
   conversations: Record<string, Project>;
   folders: Record<string, Project>;
+  /** Projects of Claude itself, by their id. */
+  claudeProjects: Record<string, Project>;
 }
 
+/** What a person connects to a shared project. */
 export interface Choice {
   conversations: string[];
   folders: string[];
+  claudeProjects: string[];
 }
+
+export const NOTHING: Choice = { conversations: [], folders: [], claudeProjects: [] };
 
 const WORKTREE = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
 
@@ -29,21 +35,29 @@ export function folderKey(folder: string): string {
 export class ConversationLinks {
   private readonly local: LocalStore;
   private readonly name: string;
+  private readonly claudeProjectOf: (conversation: string) => string | null;
 
-  constructor(local: LocalStore, workspace: string) {
+  constructor(local: LocalStore, workspace: string, claudeProjectOf: (conversation: string) => string | null = () => null) {
     this.local = local;
     this.name = `links/${workspace}`;
+    this.claudeProjectOf = claudeProjectOf;
   }
 
-  /** A choice made for the conversation itself wins over one made for its folder. */
+  /** The most specific choice wins: the conversation itself, then its Claude project, then its folder. */
   projectOf({ id, folder }: Conversation): Project | null {
-    const { conversations, folders } = this.saved();
-    return (id && conversations[id]) || folders[folderKey(folder)] || null;
+    const { conversations, folders, claudeProjects } = this.saved();
+    if (id && conversations[id]) return conversations[id];
+    const claudeProject = id && Object.keys(claudeProjects).length > 0 ? this.claudeProjectOf(id) : null;
+    return (claudeProject && claudeProjects[claudeProject]) || folders[folderKey(folder)] || null;
   }
 
   /** The project chosen for a whole folder, with its future conversations. */
   projectOfFolder(folder: string): Project | null {
     return this.saved().folders[folderKey(folder)] ?? null;
+  }
+
+  projectOfClaudeProject(id: string): Project | null {
+    return this.saved().claudeProjects[id] ?? null;
   }
 
   projectOfConversation(id: string): Project | null {
@@ -52,8 +66,8 @@ export class ConversationLinks {
 
   chosenFor(project: Project): Choice {
     const of = (links: Record<string, Project>) => Object.keys(links).filter((key) => links[key]!.id === project.id);
-    const { conversations, folders } = this.saved();
-    return { conversations: of(conversations), folders: of(folders) };
+    const { conversations, folders, claudeProjects } = this.saved();
+    return { conversations: of(conversations), folders: of(folders), claudeProjects: of(claudeProjects) };
   }
 
   /** Makes the chosen ones belong to the project, and disconnects those that were offered and not chosen. */
@@ -65,15 +79,16 @@ export class ConversationLinks {
     };
     update(saved.conversations, chosen.conversations, offered.conversations);
     update(saved.folders, chosen.folders.map(folderKey), offered.folders.map(folderKey));
+    update(saved.claudeProjects, chosen.claudeProjects, offered.claudeProjects);
     this.local.write(this.name, saved);
   }
 
   connect(project: Project, conversation: Conversation): void {
-    const chosen = conversation.id ? { conversations: [conversation.id], folders: [] } : { conversations: [], folders: [conversation.folder] };
-    this.choose(project, chosen, { conversations: [], folders: [] });
+    this.choose(project, { ...NOTHING, ...(conversation.id ? { conversations: [conversation.id] } : { folders: [conversation.folder] }) }, NOTHING);
   }
 
   private saved(): Saved {
-    return this.local.read<Saved>(this.name) ?? { conversations: {}, folders: {} };
+    // Earlier versions did not save every kind.
+    return { conversations: {}, folders: {}, claudeProjects: {}, ...this.local.read<Partial<Saved>>(this.name) };
   }
 }

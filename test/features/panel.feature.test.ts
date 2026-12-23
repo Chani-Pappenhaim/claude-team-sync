@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ConversationLinks } from '../../src/app/links.ts';
+import { ConversationLinks, NOTHING } from '../../src/app/links.ts';
 import type { Settings } from '../../src/app/ports.ts';
 import { projectsIn } from '../../src/core/channel.ts';
 import { Panel } from '../../src/panel/server.ts';
@@ -16,9 +16,10 @@ let stops = 0;
 let problem: Error | null = null;
 const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
 const conversations = [
-  { folder: site, conversations: [{ id: 's1', title: 'מסך <כניסה>', usedAt: 3 }, { id: 's2', title: 'טפסים', usedAt: 2 }] },
-  { folder: notes, conversations: [{ id: 's3', title: 'רשימות', usedAt: 1 }] },
-  { folder: null, conversations: Array.from({ length: 40 }, (_, at) => ({ id: `loose${at}`, title: `שאלה ${at}`, usedAt: 0 })) },
+  { claudeProject: { id: 'chan_1', name: 'חנות <פרחים>' }, folder: null, conversations: [{ id: 'p1', title: 'עיצוב', usedAt: 4 }, { id: 'p2', title: '', usedAt: Date.UTC(2026, 10, 5, 12) }] },
+  { claudeProject: null, folder: site, conversations: [{ id: 's1', title: 'מסך <כניסה>', usedAt: 3 }, { id: 's2', title: 'טפסים', usedAt: 2 }] },
+  { claudeProject: null, folder: notes, conversations: [{ id: 's3', title: 'רשימות', usedAt: 1 }] },
+  { claudeProject: null, folder: null, conversations: Array.from({ length: 40 }, (_, at) => ({ id: `loose${at}`, title: `שאלה ${at}`, usedAt: 0 })) },
 ];
 let links: ConversationLinks;
 
@@ -33,7 +34,7 @@ async function open(computer: Computer) {
   installs = 0;
   problem = null;
   stops = 0;
-  links = new ConversationLinks(computer.local, 'T1');
+  links = new ConversationLinks(computer.local, 'T1', (id) => (id.startsWith('p') ? 'chan_1' : null));
   panel = new Panel({
     site: team.site,
     installer: { isInstalled: async () => isInstalled, install: async () => {
@@ -190,7 +191,7 @@ describe('Feature: connecting conversations from the window', () => {
     expect(page.match(/name="chosen-folder"/g)).toHaveLength(2);
     expect(page).toContain('השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות');
     expect(await press(inProject('connect'), [...offered, ['chosen-conversation', 's1'], ['chosen-conversation', 's2'], ['chosen-folder', notes]])).toContain('הבחירה נשמרה');
-    expect(await see()).toContain('מחוברות אצלך: 2 שיחות ותיקייה אחת');
+    expect(await see()).toContain('מחוברים אצלך: 2 שיחות ותיקייה אחת');
     expect(checked(await see(inProject('connect')))).toEqual(['s1', 's2', notes]);
     expect(links.projectOf({ id: 's1', folder: site })).toEqual(project);
     expect(links.projectOf({ id: 'new', folder: notes })).toEqual(project);
@@ -199,9 +200,24 @@ describe('Feature: connecting conversations from the window', () => {
 
   it('Given connected conversations, When she unmarks one, Then only that one is disconnected', async () => {
     await open(team.rachel);
-    links.choose(project, { conversations: ['s1', 's2', 'old'], folders: [] }, { conversations: [], folders: [] });
+    links.choose(project, { ...NOTHING, conversations: ['s1', 's2', 'old'] }, NOTHING);
     await press(inProject('connect'), [...offered, ['chosen-conversation', 's2']]);
     expect(links.chosenFor(project).conversations.sort()).toEqual(['old', 's2']);
+  });
+
+  it('Given a project in Claude, When she chooses all of it, Then its future conversations belong too, and she can take it back', async () => {
+    await open(team.rachel);
+    expect(await see(inProject('connect'))).toMatch(/פרויקט בקלוד: <bdi>חנות &#60;פרחים&#62;<\/bdi>[\s\S]*שיחה בלי שם, 5\.11\.2026/);
+    const all: [string, string][] = [...offered, ['offered-claude-project', 'chan_1'], ['offered-conversation', 'p1']];
+    team.slack.calls.length = 0;
+    await press(inProject('connect'), [...all, ['chosen-claude-project', 'chan_1'], ['chosen-folder', notes], ['chosen-folder', site], ['chosen-conversation', 's3']]);
+    expect(JSON.stringify(team.slack.calls)).not.toMatch(/chan_1|פרחים/);
+    expect(await see()).toContain('מחוברים אצלך: פרויקט אחד מקלוד, שיחה אחת ו-2 תיקיות');
+    expect(checked(await see(inProject('connect')))).toContain('chan_1');
+    expect(links.projectOf({ id: 'p-new', folder: 'C:\\elsewhere' })).toEqual(project);
+    expect(links.projectOf({ id: 'new', folder: 'C:\\elsewhere' })).toBeNull();
+    await press(inProject('connect'), all);
+    expect(links.projectOf({ id: 'p-new', folder: 'C:\\elsewhere' })).toBeNull();
   });
 
   it('Given a conversation of another project, When the list is shown, Then it says where it belongs now', async () => {

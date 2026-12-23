@@ -2,7 +2,7 @@ import { escape, page } from '../adapters/join-pages.ts';
 import type { ConversationLinks } from '../app/links.ts';
 import type { Project, Settings } from '../app/ports.ts';
 import type { Member, Person } from '../core/team.ts';
-import type { ConversationFolder } from './conversations.ts';
+import type { ConversationGroup } from './conversations.ts';
 
 /** Every address starts with the panel's private key. */
 export interface Links {
@@ -31,17 +31,21 @@ export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
 
 export interface ProjectState {
   project: Project;
-  /** How many conversations and whole folders of this person are connected. */
+  /** How many conversations, whole folders and whole Claude projects of this person are connected. */
   conversations: number;
   folders: number;
+  claudeProjects: number;
 }
 
-function connected({ conversations, folders }: ProjectState): string {
+function connected({ conversations, folders, claudeProjects }: ProjectState): string {
   const parts = [
+    ...(claudeProjects > 0 ? [claudeProjects === 1 ? 'פרויקט אחד מקלוד' : `${claudeProjects} פרויקטים מקלוד`] : []),
     ...(conversations > 0 ? [conversations === 1 ? 'שיחה אחת' : `${conversations} שיחות`] : []),
     ...(folders > 0 ? [folders === 1 ? 'תיקייה אחת' : `${folders} תיקיות`] : []),
   ];
-  return parts.length > 0 ? `מחוברות אצלך: ${parts.join(folders === 1 ? ' ו' : ' ו-')}` : 'עוד לא חיברת שיחות';
+  if (parts.length === 0) return 'עוד לא חיברת שיחות';
+  const last = parts.pop()!;
+  return `מחוברים אצלך: ${parts.length > 0 ? `${parts.join(', ')} ו${/^\d/.test(last) ? '-' : ''}` : ''}${last}`;
 }
 
 const projectName = (label: string) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
@@ -67,26 +71,31 @@ export function askPage(links: Links, list: Person[]): string {
 }
 
 /** Lets the person choose which of her own conversations belong to the project. */
-export function connectPage(links: Links, project: Project, folders: ConversationFolder[], chosen: ConversationLinks, message: string | null): string {
+export function connectPage(links: Links, project: Project, groups: ConversationGroup[], chosen: ConversationLinks, message: string | null): string {
   const isOurs = (linked: Project | null) => linked?.id === project.id;
   const elsewhere = (linked: Project | null) => (linked && !isOurs(linked) ? ` <small>(עכשיו ב-${name(linked.name)})</small>` : '');
-  const choice = (kind: 'conversation' | 'folder', value: string, label: string, linked: Project | null) =>
-    `<label${kind === 'folder' ? ' class="all"' : ''}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? ' checked' : ''}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
-  const group = ({ folder, conversations }: ConversationFolder, at: number) => {
-    const ofFolder = folder === null ? null : chosen.projectOfFolder(folder);
-    const isOpen = at === 0 || isOurs(ofFolder) || conversations.some((c) => isOurs(chosen.projectOfConversation(c.id)));
-    const title = folder === null ? 'שיחות בלי תיקייה' : name(folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder);
-    const count = conversations.length === 1 ? 'שיחה אחת' : `${conversations.length} שיחות`;
-    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people">${
-      folder === null ? '' : choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofFolder)}${
-      conversations.map((c) => choice('conversation', c.id, name(c.title), chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
+  const choice = (kind: 'conversation' | 'folder' | 'claude-project', value: string, label: string, linked: Project | null) =>
+    `<label${kind === 'conversation' ? '' : ' class="all"'}><input type="checkbox" name="chosen-${kind}" value="${escape(value)}"${isOurs(linked) ? ' checked' : ''}> <span>${label}${elsewhere(linked)}</span></label><input type="hidden" name="offered-${kind}" value="${escape(value)}">`;
+  const group = ({ claudeProject, folder, conversations }: ConversationGroup, at: number) => {
+    const ofGroup = claudeProject ? chosen.projectOfClaudeProject(claudeProject.id) : folder === null ? null : chosen.projectOfFolder(folder);
+    const isOpen = at === 0 || isOurs(ofGroup) || conversations.some((c) => isOurs(chosen.projectOfConversation(c.id)));
+    const title = claudeProject
+      ? `פרויקט בקלוד: ${name(claudeProject.name || 'בלי שם')}`
+      : folder === null ? 'שיחות בלי תיקייה' : `תיקייה: ${name(folder.split(/[\\/]/).filter(Boolean).at(-1) ?? folder)}`;
+    const count = conversations.length === 0 ? 'השיחות מופיעות בפרויקטים' : conversations.length === 1 ? 'שיחה אחת' : `${conversations.length} שיחות`;
+    const all = claudeProject
+      ? choice('claude-project', claudeProject.id, 'כל השיחות בפרויקט הזה, גם שיחות חדשות', ofGroup)
+      : folder === null ? '' : choice('folder', folder, 'כל השיחות בתיקייה הזאת, גם שיחות חדשות', ofGroup);
+    return `<details class="group"${isOpen ? ' open' : ''}><summary><strong>${title}</strong> <small>${count}${folder === null ? '' : ` · ${name(folder)}`}</small></summary><fieldset class="people">${all}${
+      conversations.map((c) => choice('conversation', c.id, c.title ? name(c.title) : `שיחה בלי שם, ${new Date(c.usedAt).toLocaleDateString('he-IL')}`, chosen.projectOfConversation(c.id))).join('')}</fieldset></details>`;
   };
-  const list = folders.length > 0
-    ? form(inProject(links, project, 'connect'), `${folders.map(group).join('')}<button class="button">שמירה</button>`)
+  const list = groups.length > 0
+    ? form(inProject(links, project, 'connect'), `${groups.map(group).join('')}<button class="button">שמירה</button>`)
     : '<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>';
   return page('חיבור שיחות', `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
   <p class="note">השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות, אחרי שתאשרי את הנוסח ואת הנמענות.</p>
-  ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
+  ${list}<p class="soft">מופיעות שיחות מ-90 הימים האחרונים. גם שמות השיחות, התיקיות והפרויקטים נשארים רק במחשב שלך.</p>
+  <p class="soft">פרויקט של קלוד (Projects) מופיע כאן אחרי ששיחה אחת שלו רצה במחשב הזה. שיחות שרצות בענן אי אפשר לחבר.</p>${back(links)}`);
 }
 
 export interface TeamState {

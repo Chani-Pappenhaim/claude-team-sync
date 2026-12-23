@@ -10,7 +10,7 @@ import type { ConversationLinks } from '../app/links.ts';
 import { newProject, projectsIn } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { addLabel } from '../core/message.ts';
-import type { ConversationFolder } from './conversations.ts';
+import type { ConversationGroup } from './conversations.ts';
 import type { Installer } from '../adapters/claude-installer.ts';
 import * as pages from './pages.ts';
 
@@ -19,7 +19,7 @@ const MAX_FORM = 100_000;
 export interface PanelParts {
   site: string;
   installer: Pick<Installer, 'isInstalled' | 'install'>;
-  conversations: () => Promise<ConversationFolder[]>;
+  conversations: () => Promise<ConversationGroup[]>;
   links: (settings: Settings) => ConversationLinks;
   settings: () => Settings | null;
   remember: (connection: Connection) => Promise<Settings>;
@@ -168,7 +168,7 @@ export class Panel {
     const person = form.get('person') ?? '';
     switch (part) {
       case 'connect': {
-        const all = (kind: string) => ({ conversations: form.getAll(`${kind}-conversation`), folders: form.getAll(`${kind}-folder`) });
+        const all = (kind: string) => ({ conversations: form.getAll(`${kind}-conversation`), folders: form.getAll(`${kind}-folder`), claudeProjects: form.getAll(`${kind}-claude-project`) });
         this.parts.links(settings).choose(project, all('chosen'), all('offered'));
         return { goTo: team, message: 'הבחירה נשמרה. שיחות שכבר היו פתוחות לפני התקנת התוסף צריך לסגור ולפתוח שוב.' };
       }
@@ -223,8 +223,8 @@ export class Panel {
   private async projectStates(settings: Settings): Promise<pages.ProjectState[]> {
     const links = this.parts.links(settings);
     return projectsIn(await this.parts.chat().myChannels()).map((project) => {
-      const { conversations, folders } = links.chosenFor(project);
-      return { project, conversations: conversations.length, folders: folders.length };
+      const { conversations, folders, claudeProjects } = links.chosenFor(project);
+      return { project, conversations: conversations.length, folders: folders.length, claudeProjects: claudeProjects.length };
     });
   }
 
