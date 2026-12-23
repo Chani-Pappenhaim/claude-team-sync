@@ -52,20 +52,28 @@ export class Messenger {
     this.directsName = `directs/${scopeOf(context.settings, context.project)}`;
   }
 
+  /** Turns names into the ids of teammates, looking again when a name is not known yet. */
+  async recipients(names: string[]): Promise<string[]> {
+    const { roster, settings } = this.context;
+    try {
+      return resolveRecipients(await roster.members(), names, settings.user);
+    } catch {
+      return resolveRecipients(await roster.refresh(), names, settings.user);
+    }
+  }
+
+  /** The people who would see an answer to this message. */
+  async audienceOf(id: string): Promise<string[]> {
+    const { people } = await this.find(id);
+    return people ? people.filter((p) => p !== this.context.settings.user) : [EVERYONE];
+  }
+
   async send(kind: MessageKind, recipients: string[], text: string): Promise<TeamMessage> {
     const { roster, settings } = this.context;
-    let members = await roster.members();
     if (LEAD_KINDS.includes(kind)) {
-      members = await roster.refresh();
-      requireLead(members, settings.user, kind === 'task' ? 'assign tasks' : 'pin a notice');
+      requireLead(await roster.refresh(), settings.user, kind === 'task' ? 'assign tasks' : 'pin a notice');
     }
-    let to: string[];
-    try {
-      to = resolveRecipients(members, recipients, settings.user);
-    } catch {
-      members = await roster.refresh();
-      to = resolveRecipients(members, recipients, settings.user);
-    }
+    const to = await this.recipients(recipients);
     const checked = this.check(text);
     if (isForEveryone(to)) return this.post(kind, { id: await roster.channelId(), people: null }, checked);
     return this.post(kind, await this.openDirect(to), checked);

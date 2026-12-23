@@ -184,6 +184,7 @@ describe('Feature: connecting conversations from the window', () => {
     const page = await see(inProject('connect'));
     expect(page).toContain('מסך &#60;כניסה&#62;');
     expect(checked(page)).toEqual([]);
+    expect(page).toContain('השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות');
     expect(await press(inProject('connect'), [...offered, ['chosen-conversation', 's1'], ['chosen-conversation', 's2'], ['chosen-folder', notes]])).toContain('הבחירה נשמרה');
     expect(await see()).toContain('מחוברות אצלך: 2 שיחות ותיקייה אחת');
     expect(checked(await see(inProject('connect')))).toEqual(['s1', 's2', notes]);

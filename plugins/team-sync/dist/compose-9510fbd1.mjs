@@ -6636,6 +6636,59 @@ const windowsVault = {
 	protect: async (text) => run("Protect", Buffer.from(text, "utf8").toString("base64")),
 	reveal: async (sealed) => Buffer.from(await run("Unprotect", sealed), "base64").toString("utf8")
 };
+// src/app/approvals.ts
+const VALID_MS = 864e5;
+const KINDS = {
+	message: "הודעה",
+	question: "שאלה",
+	answer: "תשובה",
+	status: "סטטוס",
+	task: "משימה",
+	notice: "הודעה נעוצה"
+};
+/** Makes sure that only what the user was shown, and only to the people she was shown, is sent. */
+var Approvals = class {
+	parts;
+	constructor(parts) {
+		this.parts = parts;
+	}
+	/** Describes the exact text and recipients for the user to approve, and remembers that they were shown. */
+	async show(draft) {
+		const { local, project, roster, messenger } = this.parts;
+		const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
+		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
+		const audience = to.includes("all") ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (הודעה פרטית)`;
+		local.write(this.nameOf(draft), {
+			to,
+			at: Date.now()
+		});
+		local.prune("approvals");
+		return [
+			`לשלוח ל-Slack? פרויקט ${project.name}`,
+			`אל: ${audience}`,
+			`סוג: ${KINDS[draft.kind]}`,
+			`נוסח: ${cleanText(draft.text) || "(מחיקת הסטטוס)"}`
+		].join("\n");
+	}
+	/** Returns the recipients that were shown. Refuses anything that was not shown first. */
+	take(draft) {
+		const { local } = this.parts;
+		const shown = local.read(this.nameOf(draft));
+		local.remove(this.nameOf(draft));
+		if (!shown || Date.now() - shown.at > VALID_MS) throw new UserError("Nothing was sent, because the user was not asked to approve this text and these recipients. Ask the user to open a new conversation and try again.");
+		return shown.to;
+	}
+	nameOf({ kind, text, to, replyTo }) {
+		const content = JSON.stringify([
+			this.parts.project.id,
+			kind,
+			text,
+			to,
+			replyTo ?? null
+		]);
+		return `approvals/${createHash("sha256").update(content).digest("hex")}`;
+	}
+};
 // src/app/ports.ts
 /** The local folder name for one project in one workspace. */
 const scopeOf = (settings, project) => `${settings.workspace}-${encodeURIComponent(project.id)}`;
@@ -6899,20 +6952,24 @@ var Messenger = class {
 		this.conversations = new Conversations(context);
 		this.directsName = `directs/${scopeOf(context.settings, context.project)}`;
 	}
+	/** Turns names into the ids of teammates, looking again when a name is not known yet. */
+	async recipients(names) {
+		const { roster, settings } = this.context;
+		try {
+			return resolveRecipients(await roster.members(), names, settings.user);
+		} catch {
+			return resolveRecipients(await roster.refresh(), names, settings.user);
+		}
+	}
+	/** The people who would see an answer to this message. */
+	async audienceOf(id) {
+		const { people } = await this.find(id);
+		return people ? people.filter((p) => p !== this.context.settings.user) : ["all"];
+	}
 	async send(kind, recipients, text) {
 		const { roster, settings } = this.context;
-		let members = await roster.members();
-		if (LEAD_KINDS.includes(kind)) {
-			members = await roster.refresh();
-			requireLead(members, settings.user, kind === "task" ? "assign tasks" : "pin a notice");
-		}
-		let to;
-		try {
-			to = resolveRecipients(members, recipients, settings.user);
-		} catch {
-			members = await roster.refresh();
-			to = resolveRecipients(members, recipients, settings.user);
-		}
+		if (LEAD_KINDS.includes(kind)) requireLead(await roster.refresh(), settings.user, kind === "task" ? "assign tasks" : "pin a notice");
+		const to = await this.recipients(recipients);
 		const checked = this.check(text);
 		if (isForEveryone(to)) return this.post(kind, {
 			id: await roster.channelId(),
@@ -7319,6 +7376,12 @@ function openProject(settings, project, timeoutMs) {
 			local,
 			settings,
 			project
+		}),
+		approvals: new Approvals({
+			local,
+			project,
+			roster,
+			messenger
 		})
 	};
 }

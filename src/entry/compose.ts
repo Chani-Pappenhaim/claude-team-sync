@@ -4,6 +4,7 @@ import { SlackChat } from '../adapters/slack-chat.ts';
 import { SlackSession, type Connection } from '../adapters/slack-session.ts';
 import { signInToSlack } from '../adapters/slack-sign-in.ts';
 import { windowsVault } from '../adapters/windows-vault.ts';
+import { Approvals } from '../app/approvals.ts';
 import { Inbox } from '../app/inbox.ts';
 import { ConversationLinks, type Conversation } from '../app/links.ts';
 import { Messenger } from '../app/messenger.ts';
@@ -98,13 +99,18 @@ export interface ProjectTeam {
   roster: Roster;
   messenger: Messenger;
   inbox: Inbox;
+  approvals: Approvals;
 }
 
 export function openProject(settings: Settings, project: Project, timeoutMs?: number): ProjectTeam {
   const context = { chat: openChat(timeoutMs), local, settings, project };
   const roster = new Roster(context);
   const messenger = new Messenger({ ...context, roster });
-  return { project, roster, messenger, inbox: new Inbox({ messenger, local, settings, project }) };
+  return {
+    project, roster, messenger,
+    inbox: new Inbox({ messenger, local, settings, project }),
+    approvals: new Approvals({ local, project, roster, messenger }),
+  };
 }
 
 /** Connects the parts for one conversation, or returns null before setup. */

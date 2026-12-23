@@ -3,12 +3,8 @@ import { z } from 'zod';
 import { UserError } from '../core/errors.ts';
 import { newProject, projectsIn } from '../core/channel.ts';
 import { currentConversation, joinTeam, leaveSlack, linksOf, openChat, openProject, openTeam, type Team } from './compose.ts';
-import { describeMessage } from './present.ts';
-
-const SETUP_FIRST = 'Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.';
-
-const CONNECT_FIRST =
-  'This conversation is not connected to a shared project. The user can choose in the window "הצוות שלי" (a shortcut on the desktop), or tell you the project and you call connect_conversation.';
+import { sendingTools, type SendingTool } from './drafts.ts';
+import { CONNECT_FIRST, describeMessage, SETUP_FIRST } from './present.ts';
 
 async function team(): Promise<Team> {
   const opened = await openTeam(currentConversation());
@@ -22,6 +18,19 @@ async function channel() {
   return opened.channel;
 }
 
+/** Sends exactly what the user was shown, to exactly the people she was shown. */
+async function sendApproved(tool: SendingTool, input: unknown) {
+  const { approvals, messenger, roster } = await channel();
+  const draft = sendingTools[tool].draft(input);
+  const to = approvals.take(draft);
+  if (draft.kind === 'status') {
+    await messenger.setStatus(draft.text);
+    return { status: draft.text || null };
+  }
+  const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text);
+  return describeMessage(sent, roster.known());
+}
+
 /** Turns a result or a problem into a tool answer. */
 async function answer(work: () => Promise<unknown>) {
   try {
@@ -32,10 +41,8 @@ async function answer(work: () => Promise<unknown>) {
   }
 }
 
-const text = z.string().describe('The text, in the language the user writes in');
 const person = z.string().describe('Name or Slack username');
 const messageId = z.string().describe('The id of the message');
-const recipients = z.array(z.string()).min(1).describe('Names or Slack usernames, or ["all"] for the whole team. Named people receive it as a private Slack message.');
 
 export function registerTools(server: McpServer): void {
   server.registerTool(
@@ -95,28 +102,13 @@ export function registerTools(server: McpServer): void {
       }),
   );
 
-  server.registerTool(
-    'send_message',
-    {
-      description: 'Send an update or a question to one teammate, several, or everyone.',
-      inputSchema: z.object({ to: recipients, text, kind: z.enum(['message', 'question']).default('message') }),
-    },
-    ({ to, text, kind }) =>
-      answer(async () => {
-        const { messenger, roster } = await channel();
-        return describeMessage(await messenger.send(kind, to, text), roster.known());
-      }),
-  );
-
-  server.registerTool(
-    'reply',
-    { description: 'Answer a message. A private message is answered privately.', inputSchema: z.object({ id: messageId, text }) },
-    ({ id, text }) =>
-      answer(async () => {
-        const { messenger, roster } = await channel();
-        return describeMessage(await messenger.reply(id, text), roster.known());
-      }),
-  );
+  const send = (tool: SendingTool, description: string) =>
+    server.registerTool(tool, { description: `${description} The user is asked to approve the exact text and recipients.`, inputSchema: sendingTools[tool].inputSchema }, (input: unknown) => answer(() => sendApproved(tool, input)));
+  send('send_message', 'Send an update or a question to one teammate, several, or everyone.');
+  send('reply', 'Answer a message. A private message is answered privately.');
+  send('set_status', 'Tell the team what the user is working on in this project. An empty text clears it.');
+  send('assign_task', 'Assign a task to teammates. Team lead only.');
+  send('pin_notice', 'Pin a notice that every new conversation in this project shows. Team lead only.');
 
   server.registerTool(
     'read_messages',
@@ -159,39 +151,6 @@ export function registerTools(server: McpServer): void {
           })),
           notices: notices.map((n) => describeMessage(n, members)),
         };
-      }),
-  );
-
-  server.registerTool(
-    'set_status',
-    {
-      description: 'Tell the team what the user is working on in this project. An empty text clears it.',
-      inputSchema: z.object({ text }),
-    },
-    ({ text }) =>
-      answer(async () => {
-        await (await channel()).messenger.setStatus(text);
-        return { status: text || null };
-      }),
-  );
-
-  server.registerTool(
-    'assign_task',
-    { description: 'Assign a task to teammates. Team lead only.', inputSchema: z.object({ to: recipients, text }) },
-    ({ to, text }) =>
-      answer(async () => {
-        const { messenger, roster } = await channel();
-        return describeMessage(await messenger.send('task', to, text), roster.known());
-      }),
-  );
-
-  server.registerTool(
-    'pin_notice',
-    { description: 'Pin a notice that every new conversation in this project shows. Team lead only.', inputSchema: z.object({ text }) },
-    ({ text }) =>
-      answer(async () => {
-        const { messenger, roster } = await channel();
-        return describeMessage(await messenger.send('notice', ['all'], text), roster.known());
       }),
   );
 

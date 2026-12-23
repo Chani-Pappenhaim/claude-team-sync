@@ -30,9 +30,16 @@ async function claudeOf(user: string) {
     });
   await request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   server.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  const approval = async (name: string, args: object) => {
+    const input = JSON.stringify({ session_id: 's1', hook_event_name: 'PreToolUse', tool_name: `mcp__plugin_team-sync_team-sync__${name}`, tool_input: args });
+    return JSON.parse(await execFileAsync(process.execPath, [path.join(dist, 'approve.mjs')], env, input)).hookSpecificOutput;
+  };
   return {
+    approval,
     tools: async () => (await request('tools/list', {})).result.tools.map((t: { name: string }) => t.name),
-    use: async (name: string, args: object = {}) => {
+    /** Asks for approval first, as Claude Code does, unless told not to. */
+    use: async (name: string, args: object = {}, isAsked = true) => {
+      if (isAsked && /^(send_message|reply|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
       const { result } = await request('tools/call', { name, arguments: args });
       return { failed: !!result.isError, text: result.content[0].text as string };
     },
@@ -81,7 +88,12 @@ describe('Feature: the bundled plugin', () => {
 
     expect((await lea.use('set_status', { text: 'מסך התחברות' })).failed).toBe(false);
     expect(await lea.use('send_message', { to: ['רחל'], text: 'אפשר למזג?', kind: 'question' })).toMatchObject({ failed: false });
-    await rachel.use('read_messages');
+    const draft = { to: ['רחל'], text: 'לא אושר' };
+    expect(await lea.use('send_message', draft, false)).toMatchObject({ failed: true, text: expect.stringContaining('Nothing was sent') });
+    expect(await lea.approval('send_message', draft)).toMatchObject({ permissionDecision: 'ask', permissionDecisionReason: 'לשלוח ל-Slack? פרויקט app\nאל: רחל (הודעה פרטית)\nסוג: הודעה\nנוסח: לא אושר' });
+    expect(await lea.approval('send_message', { to: ['אין כזאת'], text: 'x' })).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('No teammate') });
+    expect(await lea.approval('unknown', {})).toMatchObject({ permissionDecision: 'deny' });
+    expect((await rachel.use('read_messages')).text).not.toContain('לא אושר');
     const shown = await rachel.hook('SessionStart', { source: 'resume' });
     expect(shown.systemMessage).toBe('📬 הודעה חדשה מאת לאה (app)');
     expect(shown.hookSpecificOutput.hookEventName).toBe('SessionStart');

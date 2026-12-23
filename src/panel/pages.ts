@@ -87,7 +87,8 @@ export function connectPage(links: Links, project: Project, folders: Conversatio
     ? form(inProject(links, project, 'connect'), `${folders.map(group).join('')}<button class="button">שמירה</button>`)
     : '<p>עוד אין שיחות בקלוד קוד במחשב הזה. אחרי שתפתחי שיחה, היא תופיע כאן.</p>';
   return page('חיבור שיחות', `${note(message)}<p>אילו שיחות שלך שייכות לפרויקט ${name(project.name)}? רק בהן יופיעו ההודעות של הצוות.</p>
-  ${list}<p class="soft">הרשימה נשארת במחשב שלך. הבנות האחרות לא רואות את שמות השיחות והתיקיות.</p>${back(links)}`);
+  <p class="note">השיחות נשארות פרטיות. רק מה שתבקשי לשלוח יגיע לצוות, אחרי שתאשרי את הנוסח ואת הנמענות.</p>
+  ${list}<p class="soft">גם שמות השיחות והתיקיות נשארים רק במחשב שלך.</p>${back(links)}`);
 }
 
 export interface TeamState {
@@ -111,7 +112,7 @@ export function teamPage(links: Links, { project, members, user, opener }: TeamS
   return page(`הצוות של ${escape(project.name)}`, `${note(message)}<ul class="rows">${members.map(row).join('')}</ul>
   <p><a class="quiet" href="${inProject(links, project, 'connect')}">חיבור השיחות שלי</a></p>
   ${isLead ? `<a class="button" href="${inProject(links, project, 'add')}">צירוף בנות</a>` : '<p>רק ראש צוות יכולה לצרף בנות.</p>'}
-  <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי".</p>${back(links)}`);
+  <p class="soft">כדי לכתוב לצוות, מבקשים מקלוד באחת השיחות המחוברות, למשל: "תעדכני את כולן שסיימתי". לפני כל שליחה יופיעו הנוסח והנמענות לאישור שלך.</p>${back(links)}`);
 }
 
 export function addPage(links: Links, project: Project, list: Person[]): string {
