@@ -107,6 +107,16 @@ describe('updating by itself', () => {
     await keepUpdated(local, update, {});
     expect(count).toBe(2);
   });
+  it.each([
+    ['in the desktop app, which always sets this', { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, 1],
+    ['when the automatic updater is off', { DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' }, 0],
+    ['when all updates are off', { DISABLE_UPDATES: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }, 0],
+    ['when extra traffic is off', { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, 0],
+  ])('respects the settings %s', async (_, settings, expected) => {
+    let count = 0;
+    await keepUpdated(new FileStore(temporaryFolder()), async () => void (count += 1), settings);
+    expect(count).toBe(expected);
+  });
   it('opens the window of the newest version', async () => {
     [installed, installPath] = ['2.11.0', temporaryFolder()];
     expect(await installer().newestPlugin()).toBe(installPath);
