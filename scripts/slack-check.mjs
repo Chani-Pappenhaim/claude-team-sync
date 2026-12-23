@@ -8,10 +8,11 @@ import { createServer } from 'node:http';
 import tls from 'node:tls';
 
 const manifest = JSON.parse(readFileSync(new URL('../slack/app-manifest.json', import.meta.url), 'utf8'));
-const redirect = manifest.oauth_config.redirect_urls[0];
 const scopes = manifest.oauth_config.scopes.user;
 const clientId = process.argv[2] ?? '';
 const testSite = /^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.SLACK_CHECK_TEST_SITE ?? '') ? process.env.SLACK_CHECK_TEST_SITE : null;
+// Tests use an address of their own, because the team's window may be open.
+const redirect = testSite ? 'http://localhost:41794/slack' : manifest.oauth_config.redirect_urls[0];
 const site = testSite ?? 'https://slack.com';
 const SIGN_IN_MS = 10 * 60_000;
 
