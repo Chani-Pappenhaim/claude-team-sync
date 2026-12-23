@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FileStore } from '../../src/adapters/file-store.ts';
 import { projectIdOf } from '../../src/adapters/git.ts';
-import { GitHubStore } from '../../src/adapters/github-store.ts';
-import { nodeCrypto } from '../../src/adapters/node-crypto.ts';
-import { FakeGitHub } from '../support/fake-github.ts';
-import { temporaryFolder } from '../support/team.ts';
+import { CLIENT_ID, RETURN_PATH, RETURN_PORT, SCOPES } from '../../src/adapters/slack-app.ts';
+import { SlackChat } from '../../src/adapters/slack-chat.ts';
+import { windowsVault } from '../../src/adapters/windows-vault.ts';
+import { FakeSlack } from '../support/fake-slack.ts';
+import { computerOf, temporaryFolder } from '../support/team.ts';
 
 describe('project recognition', () => {
   it.each([
@@ -18,31 +19,26 @@ describe('project recognition', () => {
   it.each(['', 'C:\\repos\\app', '../app', '/srv/app.git'])('has no id for %j', (remote) => expect(projectIdOf(remote)).toBeNull());
 });
 
-describe('encryption', () => {
-  const [a, b] = [nodeCrypto.createKeys(), nodeCrypto.createKeys()];
-  const box = nodeCrypto.encrypt('שלום', [{ login: 'a', encryptionKey: a.encryption.publicKey }], 'context');
-  it('opens only for the addressee', () => {
-    expect(nodeCrypto.decrypt(box, 'a', a.encryption.privateKey, 'context')).toBe('שלום');
-    expect(nodeCrypto.decrypt(box, 'a', b.encryption.privateKey, 'context')).toBeNull();
-    expect(nodeCrypto.decrypt(box, 'b', a.encryption.privateKey, 'context')).toBeNull();
+describe('the Slack app definition', () => {
+  it('matches what the plugin asks for', () => {
+    const { oauth_config: oauth } = JSON.parse(fs.readFileSync('slack/app-manifest.json', 'utf8'));
+    expect(oauth.scopes).toEqual({ user: SCOPES });
+    expect(oauth.redirect_urls).toEqual([`http://localhost:${RETURN_PORT}${RETURN_PATH}`]);
+    expect(CLIENT_ID).toMatch(/^\d+\.\d+$/);
   });
-  it('does not open in another context or after a change', () => {
-    expect(nodeCrypto.decrypt(box, 'a', a.encryption.privateKey, 'other')).toBeNull();
-    const data = Buffer.from(box.data, 'base64');
-    data[14]! ^= 1;
-    expect(nodeCrypto.decrypt({ ...box, data: data.toString('base64') }, 'a', a.encryption.privateKey, 'context')).toBeNull();
-  });
-  it('checks signatures', () => {
-    const signature = nodeCrypto.sign('text', a.signing.privateKey);
-    expect(nodeCrypto.verify('text', signature, a.signing.publicKey)).toBe(true);
-    expect(nodeCrypto.verify('text!', signature, a.signing.publicKey)).toBe(false);
-    expect(nodeCrypto.verify('text', signature, b.signing.publicKey)).toBe(false);
-    expect(nodeCrypto.verify('text', signature, 'broken')).toBe(false);
+});
+
+describe.runIf(process.platform === 'win32')('Windows protection', () => {
+  it('opens what it closed and refuses anything else', async () => {
+    const sealed = await windowsVault.protect('סוד');
+    expect(Buffer.from(sealed, 'base64').toString()).not.toContain('סוד');
+    expect(await windowsVault.reveal(sealed)).toBe('סוד');
+    await expect(windowsVault.reveal(Buffer.from('other').toString('base64'))).rejects.toThrow('setup again');
   });
 });
 
 describe('local files', () => {
-  it('keeps, lists and claims', () => {
+  it('keeps, lists, claims and removes', () => {
     const store = new FileStore(temporaryFolder());
     expect(store.read('folder/x')).toBeNull();
     expect(store.names('folder')).toEqual([]);
@@ -50,6 +46,9 @@ describe('local files', () => {
     expect(store.read('folder/x')).toEqual({ a: 1 });
     expect(store.names('folder')).toEqual(['folder/x']);
     expect([store.claim('c/1'), store.claim('c/1')]).toEqual([true, false]);
+    store.remove('folder/x');
+    store.remove('folder/x');
+    expect(store.read('folder/x')).toBeNull();
   });
   it('removes only files older than a month', () => {
     const folder = temporaryFolder();
@@ -60,19 +59,48 @@ describe('local files', () => {
     store.prune('f');
     expect(store.names('f')).toEqual(['f/new']);
   });
+  it('lets one at a time work, also after a failure or an abandoned lock', async () => {
+    const folder = temporaryFolder();
+    const store = new FileStore(folder);
+    let active = 0;
+    const work = async () => {
+      expect(++active).toBe(1);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      active--;
+    };
+    await Promise.all([store.exclusive('lock', work), store.exclusive('lock', work), store.exclusive('lock', work)]);
+    await expect(store.exclusive('lock', async () => Promise.reject(new Error('x')))).rejects.toThrow('x');
+    store.claim('lock');
+    fs.utimesSync(path.join(folder, 'lock.json'), 0, 0);
+    await expect(store.exclusive('lock', async () => 'done')).resolves.toBe('done');
+  });
 });
 
-describe('GitHub', () => {
-  it('rejects a malformed repository name', () => {
-    expect(() => new GitHubStore('a/b/../c', { signIn: async () => 'x' })).toThrow(/owner\/name/);
+describe('Slack', () => {
+  let slack: FakeSlack;
+  let site = '';
+  beforeEach(async () => void (site = await (slack = new FakeSlack()).start()));
+  afterEach(() => slack.stop().catch(() => {}));
+
+  it('collects every page', async () => {
+    slack.pageSize = 2;
+    expect((await computerOf(site, 'ULEA').chat.people()).map((p) => p.name)).toEqual(['לאה', 'רחל', 'שרה', 'נועה']);
   });
-  it('explains a failed sign-in, missing access and a lost connection', async () => {
-    const github = new FakeGitHub();
-    const api = await github.start();
-    const as = (login: string) => new GitHubStore('team/messages', { api, signIn: async () => login });
-    await expect(as('').whoAmI()).rejects.toThrow(/did not accept the sign-in/);
-    await expect(as('stranger').info()).rejects.toThrow(/no access/);
-    await github.stop();
-    await expect(as('Lea').whoAmI()).rejects.toThrow(/could not be reached/);
+  it('replaces a rejected token once and repeats the request', async () => {
+    const asked: (string | undefined)[] = [];
+    const token = async (rejected?: string) => (asked.push(rejected), rejected ? 'ULEA' : 'old');
+    const chat = new SlackChat({ session: { token }, local: new FileStore(temporaryFolder()), site });
+    expect(await chat.whoAmI()).toEqual({ user: 'ULEA', workspace: 'T1', workspaceName: 'הצוות שלנו' });
+    expect(asked).toEqual([undefined, 'old']);
+  });
+  it('explains refusals, known and unknown, and a lost connection', async () => {
+    const { chat } = computerOf(site, 'ULEA');
+    await expect(computerOf(site, 'stranger').chat.whoAmI()).rejects.toThrow('setup again');
+    slack.refuseNext.set('auth.test', 'missing_scope');
+    await expect(chat.whoAmI()).rejects.toThrow('lacks a permission');
+    slack.refuseNext.set('auth.test', 'odd_reason');
+    await expect(chat.whoAmI()).rejects.toThrow('refused the request (odd_reason)');
+    await slack.stop();
+    await expect(chat.whoAmI()).rejects.toThrow('could not be reached');
   });
 });

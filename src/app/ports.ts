@@ -1,57 +1,76 @@
-import type { SealedBox, StoredEntry } from '../core/message.ts';
+import type { Channel } from '../core/channel.ts';
+import type { Details } from '../core/message.ts';
+import type { Person } from '../core/team.ts';
 
-export interface StoreInfo {
-  isPrivate: boolean;
-  /** The login of a personal owner, or null when an organization owns the store. */
-  personalOwner: string | null;
-  canManage: boolean;
+export interface ChatEntry {
+  /** The time of sending, unique in its conversation and sortable as text. */
+  ts: string;
+  author: string;
+  text: string;
+  details: Details | null;
+  /** The message this one answers in a thread, or null. */
+  threadTs: string | null;
+  /** Changes whenever the answers under this message change. Null when there are none. */
+  thread: string | null;
 }
 
-/** The shared place where the team's entries are kept. */
-export interface TeamStore {
-  whoAmI(): Promise<string>;
-  info(): Promise<StoreInfo>;
-  registrations(): Promise<StoredEntry[]>;
-  register(body: string, existingId?: number): Promise<void>;
-  leads(): Promise<string[] | null>;
-  saveLeads(logins: string[]): Promise<void>;
-  messages(project: string, since: string): Promise<StoredEntry[]>;
-  append(project: string, body: string): Promise<StoredEntry>;
-  remove(id: number): Promise<void>;
-  addPerson(login: string): Promise<void>;
-  removePerson(login: string): Promise<void>;
+export interface DirectConversation {
+  id: string;
+  /** The other person, or null when several people take part. */
+  person: string | null;
 }
 
-export interface Keys {
-  encryption: { publicKey: string; privateKey: string };
-  signing: { publicKey: string; privateKey: string };
-}
-
-export interface Cryptography {
-  createKeys(): Keys;
-  encrypt(text: string, recipients: { login: string; encryptionKey: string }[], context: string): SealedBox;
-  decrypt(box: SealedBox, login: string, privateKey: string, context: string): string | null;
-  sign(content: string, privateKey: string): string;
-  verify(content: string, signature: string, publicKey: string): boolean;
+/** The chat service that carries the team's messages. */
+export interface TeamChat {
+  myChannels(): Promise<Channel[]>;
+  channel(id: string): Promise<Channel>;
+  createChannel(name: string): Promise<Channel>;
+  setPurpose(channel: string, purpose: string): Promise<void>;
+  memberIds(conversation: string): Promise<string[]>;
+  /** Null for an automated account. */
+  person(id: string): Promise<Person | null>;
+  people(): Promise<Person[]>;
+  addToChannel(channel: string, person: string): Promise<void>;
+  removeFromChannel(channel: string, person: string): Promise<void>;
+  directConversations(): Promise<DirectConversation[]>;
+  openDirect(people: string[]): Promise<string>;
+  history(conversation: string, options: { since: string; limit: number }): Promise<{ entries: ChatEntry[]; hasMore: boolean }>;
+  thread(conversation: string, ts: string): Promise<ChatEntry[]>;
+  post(conversation: string, message: { text: string; details: Details; threadTs?: string }): Promise<ChatEntry>;
+  remove(conversation: string, ts: string): Promise<void>;
 }
 
 /** Private data kept on this computer only. */
 export interface LocalStore {
   read<T>(name: string): T | null;
   write(name: string, value: unknown): void;
+  remove(name: string): void;
   names(folder: string): string[];
   /** Succeeds for one caller only, across all running programs. */
   claim(name: string): boolean;
+  /** Runs the work while no other program runs work under the same name. */
+  exclusive<T>(name: string, work: () => Promise<T>): Promise<T>;
   prune(folder: string): void;
 }
 
+/** Protects secrets so that only this user of this computer can open them. */
+export interface Vault {
+  protect(text: string): Promise<string>;
+  reveal(sealed: string): Promise<string>;
+}
+
 export interface Settings {
-  repository: string;
-  login: string;
+  workspace: string;
+  workspaceName: string;
+  user: string;
   name: string;
+  windowsNotifications: boolean;
 }
 
 export interface Project {
   id: string;
   name: string;
 }
+
+/** The local folder name for one project in one workspace. */
+export const scopeOf = (settings: Settings, project: Project) => `${settings.workspace}-${encodeURIComponent(project.id)}`;

@@ -1,52 +1,61 @@
 import { describe, expect, it } from 'vitest';
-import { decodeEnvelope, encodeBody, signedContent } from '../../src/core/message.ts';
+import { channelNameFor, channelOf, describeChannel, leadsOf, type Channel } from '../../src/core/channel.ts';
+import { addLabel, cleanText, removeLabel } from '../../src/core/message.ts';
 import { findMember, requireLead, resolveRecipients, type Member } from '../../src/core/team.ts';
 
-const member = (login: string, name: string, isLead = false): Member => ({ login, name, isLead, encryptionKey: '', signingKey: '', keyChanged: false });
-const team = [member('lea', 'לאה', true), member('rachel', 'רחל'), member('r-cohen', 'רחל'), member('sara', 'Sara K')];
+const member = (id: string, handle: string, name: string, isLead = false): Member => ({ id, handle, name, isLead });
+const team = [member('U1', 'lea', 'לאה', true), member('U2', 'rachel', 'רחל'), member('U3', 'r-cohen', 'רחל'), member('U4', 'sara', 'Sara K')];
 
 describe('choosing teammates', () => {
-  it('finds by login or by name, ignoring case, spaces and @', () => {
-    expect(findMember(team, ' @LEA'.trim()).login).toBe('lea');
-    expect(findMember(team, ' sara k ').login).toBe('sara');
+  it('finds by username, name or id, ignoring case, spaces and @', () => {
+    expect(findMember(team, ' @LEA').id).toBe('U1');
+    expect(findMember(team, ' sara k ').id).toBe('U4');
+    expect(findMember(team, 'u2').id).toBe('U2');
   });
   it('asks which one when a name is shared', () => {
-    expect(() => findMember(team, 'רחל')).toThrow('More than one teammate is called "רחל". Use the GitHub login: rachel, r-cohen.');
+    expect(() => findMember(team, 'רחל')).toThrow('More than one person is called "רחל". Use the Slack username: rachel, r-cohen.');
   });
   it('lists who exists when nobody matches', () => {
-    expect(() => findMember(team.slice(0, 1), 'נועה')).toThrow('Teammates: לאה (lea).');
+    expect(() => findMember(team.slice(0, 1), 'נועה')).toThrow('No teammate called "נועה". Teammates: לאה (lea).');
     expect(() => findMember([], 'נועה')).toThrow('Teammates: none yet.');
   });
   it('sorts, removes repeats and leaves out the sender', () => {
-    expect(resolveRecipients(team, ['sara', 'lea', 'לאה', 'rachel'], 'rachel')).toEqual(['lea', 'sara']);
+    expect(resolveRecipients(team, ['sara', 'lea', 'לאה', 'rachel'], 'U2')).toEqual(['U1', 'U4']);
   });
   it('treats any mention of everyone as the whole team', () => {
-    expect(resolveRecipients(team, ['sara', 'ALL'], 'rachel')).toEqual(['all']);
+    expect(resolveRecipients(team, ['sara', 'ALL'], 'U2')).toEqual(['all']);
   });
   it('does not take a stranger for a lead', () => {
-    expect(() => requireLead(team, 'stranger', 'do this')).toThrow('Only a team lead can do this.');
+    expect(() => requireLead(team, 'U9', 'do this')).toThrow('Only a team lead can do this.');
+    expect(() => requireLead(team, 'U1', 'do this')).not.toThrow();
   });
 });
 
-describe('message format', () => {
-  const base = { v: 1 as const, type: 'message' as const, kind: 'message' as const, project: 'p', to: ['a'], sentAt: 't' };
-  it('survives text and details that look like its own markers', () => {
-    const envelope = { ...base, project: 'a --> b <!-- c', signature: 's' };
-    expect(decodeEnvelope(encodeBody(envelope, 'x --> y'))).toEqual({ details: envelope, text: 'x --> y' });
+describe('message text', () => {
+  it('drops control characters but keeps lines', () => expect(cleanText(' a\r\nb\u0007\u001b \n')).toBe('a\nb'));
+  it('adds a heading that can be removed again', () => {
+    expect(addLabel('x', 'message', null)).toBe('x');
+    expect(addLabel('x', 'message', 'my[app]*')).toBe('*\u200f[myapp]* x');
+    for (const kind of ['question', 'status', 'task', 'notice'] as const) expect(removeLabel(addLabel('*[a]* x', kind, 'app'))).toBe('*[a]* x');
   });
-  it('ignores a body without the opening marker', () => {
-    expect(decodeEnvelope(`hello ${encodeBody({ ...base, signature: 's' }, 'x')}`)).toBeNull();
+});
+
+describe('channel description', () => {
+  const channel = (id: string, purpose: string, more: Partial<Channel> = {}): Channel => ({ id, purpose, creator: 'U1', purposeSetBy: 'U1', createdAt: 5, ...more });
+  it('finds the oldest channel of the project only', () => {
+    const channels = [channel('a', describeChannel('p', [])), channel('b', describeChannel('p', ['U2']), { createdAt: 3 }), channel('c', describeChannel('q', []), { createdAt: 1 }), channel('d', '')];
+    expect(channelOf(channels, 'p')?.id).toBe('b');
+    expect(channelOf(channels, 'z')).toBeNull();
   });
-  it('signs every detail', () => {
-    const box = { from: 'f', keys: { a: '1' }, data: 'd' };
-    const variants = [
-      signedContent('u', base, 'x'), signedContent('w', base, 'x'), signedContent('u', base, 'y'),
-      signedContent('u', { ...base, kind: 'task' }, 'x'), signedContent('u', { ...base, project: 'q' }, 'x'),
-      signedContent('u', { ...base, to: ['b'] }, 'x'), signedContent('u', { ...base, replyTo: 5 }, 'x'),
-      signedContent('u', { ...base, sentAt: 'later' }, 'x'), signedContent('u', { ...base, box }, 'x'),
-      signedContent('u', { ...base, box: { ...box, data: 'e' } }, 'x'), signedContent('u', { ...base, box: { ...box, from: 'g' } }, 'x'),
-      signedContent('u', { ...base, box: { ...box, keys: { a: '2' } } }, 'x'),
-    ];
-    expect(new Set(variants).size).toBe(variants.length);
+  it('lists the appointed leads only when the opener wrote them', () => {
+    expect(leadsOf(channel('a', describeChannel('p', ['U2', 'U3'])))).toEqual(['U1', 'U2', 'U3']);
+    expect(leadsOf(channel('a', describeChannel('p', ['U2']), { purposeSetBy: 'U2' }))).toEqual(['U1']);
+    expect(leadsOf(channel('a', describeChannel('p', [])))).toEqual(['U1']);
   });
+  it('refuses more leads than the description can hold', () => {
+    expect(() => describeChannel('p', Array(18).fill('U0123456789'))).toThrow('too many team leads');
+    expect(() => describeChannel('p', Array(16).fill('U0123456789'))).not.toThrow();
+  });
+  it.each([['My.App', 'team-my-app'], ['--', 'team-project'], ['אתר_1', 'team-אתר_1'], ['x'.repeat(99), `team-${'x'.repeat(70)}`]])('names the channel of %s', (name, expected) =>
+    expect(channelNameFor(name)).toBe(expected));
 });

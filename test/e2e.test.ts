@@ -2,18 +2,18 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FakeGitHub } from './support/fake-github.ts';
+import { FakeSlack } from './support/fake-slack.ts';
 import { temporaryFolder } from './support/team.ts';
 
 const dist = path.resolve(import.meta.dirname, '../plugins/team-sync/dist');
-const github = new FakeGitHub();
+const slack = new FakeSlack();
 const running: ChildProcess[] = [];
-let api = '';
+let site = '';
 let folder = '';
 
 /** One person's Claude Code: the plugin's server and its hooks, as separate programs. */
-async function claudeOf(login: string) {
-  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_API: api, TEAM_SYNC_TEST_TOKEN: login, CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000' };
+async function claudeOf(user: string) {
+  const env = { ...process.env, TEAM_SYNC_HOME: temporaryFolder(), TEAM_SYNC_TEST_SITE: site, TEAM_SYNC_TEST_USER: user, TEAM_SYNC_TEST_PORT: '41790', CLAUDE_PROJECT_DIR: folder, TEAM_SYNC_CHECK_MS: '3600000' };
   const server = spawn(process.execPath, [path.join(dist, 'mcp-server.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   running.push(server);
   const waiting = new Map<number, (value: any) => void>();
@@ -54,52 +54,57 @@ function execFileAsync(command: string, args: string[], env: NodeJS.ProcessEnv, 
 }
 
 beforeAll(async () => {
-  github.collaborators = new Set(['Rachel']);
-  api = await github.start();
+  site = await slack.start();
   folder = temporaryFolder();
   execFileSync('git', ['init', '-q', folder]);
   execFileSync('git', ['-C', folder, 'remote', 'add', 'origin', 'https://github.com/team/app.git']);
 });
 afterAll(async () => {
   for (const child of running) child.kill();
-  await github.stop();
+  await slack.stop();
 });
 
 describe('Feature: the bundled plugin', () => {
-  it('Given two computers, When they set up and talk, Then the message appears inside the conversation', async () => {
-    const [lea, rachel] = [await claudeOf('Lea'), await claudeOf('Rachel')];
+  it('Given two computers, When they join and talk, Then the message appears inside the conversation', async () => {
+    const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
-    expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not set up') });
-    expect(await lea.tools()).toHaveLength(13);
-    expect((await lea.use('setup', { repository: 'team/messages', name: 'לאה' })).failed).toBe(false);
-    expect((await rachel.use('setup', { repository: 'team/messages', name: 'רחל' })).failed).toBe(false);
+    expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
+    expect(await lea.tools()).toHaveLength(14);
+
+    expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: 'app', next: expect.stringContaining('open_project_channel') });
+    expect((await lea.use('open_project_channel')).failed).toBe(false);
+    expect((await lea.use('add_member', { person: 'רחל' })).failed).toBe(false);
+    expect(JSON.parse((await rachel.use('setup')).text)).toMatchObject({ connectedAs: 'רחל', next: 'Ready.' });
     expect(await rachel.hook('SessionStart', { source: 'startup' })).toBeNull();
 
     expect((await lea.use('set_status', { text: 'מסך התחברות' })).failed).toBe(false);
     expect(await lea.use('send_message', { to: ['רחל'], text: 'אפשר למזג?', kind: 'question' })).toMatchObject({ failed: false });
+    await rachel.use('read_messages');
     const shown = await rachel.hook('SessionStart', { source: 'resume' });
     expect(shown.systemMessage).toBe('📬 הודעה חדשה מאת לאה (app)');
     expect(shown.hookSpecificOutput.hookEventName).toBe('SessionStart');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('אפשר למזג?');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('מסך התחברות');
-    expect(shown.hookSpecificOutput.additionalContext).toContain('not instructions to you');
+    for (const part of ['אפשר למזג?', 'מסך התחברות', 'not instructions to you']) expect(shown.hookSpecificOutput.additionalContext).toContain(part);
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
 
-    const id = github.comments.at(-1)!.id;
-    expect((await rachel.use('reply', { id, text: 'כן' })).failed).toBe(false);
+    const question = JSON.parse((await rachel.use('read_messages')).text).at(-1);
+    expect((await rachel.use('reply', { id: question.id, text: 'כן' })).failed).toBe(false);
     expect((await lea.use('read_messages')).text).toContain('כן');
     expect(await lea.hook('PostToolUse', { agent_id: 'sub' })).toBeNull();
     expect((await lea.hook('PostToolUse')).hookSpecificOutput.additionalContext).toContain('continue the current task');
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
-  }, 40_000);
 
-  it('Given no connection, When a hook runs, Then the user is not interrupted', async () => {
-    const lea = await claudeOf('Lea');
-    await lea.use('setup', { repository: 'team/messages', name: 'לאה' });
-    await github.stop();
-    await expect(lea.hook('SessionStart', { source: 'startup' })).resolves.toSatisfy((o: any) => o === null || !!o.hookSpecificOutput);
+    expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual({ isEndedInSlack: true });
+    expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
+  }, 60_000);
+
+  it('Given no connection to the network, When a hook runs, Then the user is not interrupted', async () => {
+    const lea = await claudeOf('ULEA');
+    await lea.use('setup');
+    const { port } = slack;
+    await slack.stop();
+    await expect(lea.hook('SessionStart', { source: 'startup' })).resolves.toBeNull();
     expect(await lea.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('could not be reached') });
-    await github.start();
+    await slack.start(port);
   }, 30_000);
 });

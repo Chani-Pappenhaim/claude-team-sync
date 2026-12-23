@@ -5,6 +5,7 @@ import { announcement, contextFor } from './present.ts';
 
 const NETWORK_BUDGET_MS = 6000;
 const STALE_MS = 60_000;
+const RECENT_MS = 10_000;
 
 const inputSchema = z.object({
   session_id: z.string(),
@@ -15,10 +16,10 @@ const inputSchema = z.object({
 type HookInput = z.infer<typeof inputSchema>;
 
 /** Updates the local copy, giving up quietly when the network is slow or absent. */
-async function refresh({ roster, channel }: Team, event: HookInput['hook_event_name']): Promise<void> {
+async function refresh({ channel }: Team, event: HookInput['hook_event_name']): Promise<void> {
   if (event === 'PostToolUse' || !channel) return;
-  const work = event === 'SessionStart' ? [roster.members(), channel.messenger.sync(true)] : [channel.messenger.syncIfOlderThan(STALE_MS)];
-  await Promise.race([Promise.allSettled(work), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
+  const work = channel.messenger.sync(event === 'SessionStart' ? { olderThanMs: RECENT_MS, directs: 5 } : { olderThanMs: STALE_MS, directs: 1 });
+  await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
 }
 
 async function run(input: HookInput): Promise<object | null> {
@@ -26,10 +27,10 @@ async function run(input: HookInput): Promise<object | null> {
   const team = await openTeam(process.env.CLAUDE_PROJECT_DIR ? projectFolder() : (input.cwd ?? projectFolder()), NETWORK_BUDGET_MS);
   if (!team?.channel) return null;
   await refresh(team, input.hook_event_name);
-  const { inbox, project } = team.channel;
+  const { inbox, project, roster } = team.channel;
   const fresh = inbox.take(input.session_id);
   const overview = input.hook_event_name === 'SessionStart' ? inbox.overview() : null;
-  const context = contextFor(fresh, overview, team.roster.known(), input.hook_event_name === 'PostToolUse');
+  const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === 'PostToolUse');
   if (!context) return null;
   const notice = announcement(fresh);
   return {

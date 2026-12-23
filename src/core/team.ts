@@ -1,38 +1,44 @@
 import { UserError } from './errors.ts';
 import { EVERYONE } from './message.ts';
 
-export interface Member {
-  login: string;
+export interface Person {
+  id: string;
+  /** The unique username in the chat app. */
+  handle: string;
   name: string;
-  encryptionKey: string;
-  signingKey: string;
+}
+
+export interface Member extends Person {
   isLead: boolean;
-  /** The member's keys differ from the ones this computer trusts. */
-  keyChanged: boolean;
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function findMember(members: Member[], nameOrLogin: string): Member {
-  const wanted = nameOrLogin.replace(/^@/, '');
-  const byLogin = members.find((m) => same(m.login, wanted));
-  if (byLogin) return byLogin;
-  const byName = members.filter((m) => same(m.name, wanted));
+export function findPerson<T extends Person>(people: T[], nameOrHandle: string, missing: (wanted: string) => string): T {
+  const wanted = nameOrHandle.trim().replace(/^@/, '');
+  const exact = people.find((p) => same(p.id, wanted)) ?? people.find((p) => same(p.handle, wanted));
+  if (exact) return exact;
+  const byName = people.filter((p) => same(p.name, wanted));
   if (byName.length === 1) return byName[0]!;
   if (byName.length > 1) {
-    throw new UserError(`More than one teammate is called "${wanted}". Use the GitHub login: ${byName.map((m) => m.login).join(', ')}.`);
+    throw new UserError(`More than one person is called "${wanted}". Use the Slack username: ${byName.map((p) => p.handle).join(', ')}.`);
   }
-  throw new UserError(`No teammate called "${wanted}". Teammates: ${members.map((m) => `${m.name} (${m.login})`).join(', ') || 'none yet'}.`);
+  throw new UserError(missing(wanted));
 }
 
-/** Turns names into logins. Any mention of everyone addresses the whole team. */
+export function findMember(members: Member[], nameOrHandle: string): Member {
+  return findPerson(members, nameOrHandle, (wanted) =>
+    `No teammate called "${wanted}". Teammates: ${members.map((m) => `${m.name} (${m.handle})`).join(', ') || 'none yet'}.`);
+}
+
+/** Turns names into ids. Any mention of everyone addresses the whole team. */
 export function resolveRecipients(members: Member[], recipients: string[], sender: string): string[] {
   if (recipients.some((r) => same(r, EVERYONE))) return [EVERYONE];
-  const logins = [...new Set(recipients.map((r) => findMember(members, r).login))].filter((l) => l !== sender);
-  if (logins.length === 0) throw new UserError('Choose at least one teammate other than yourself.');
-  return logins.sort();
+  const ids = [...new Set(recipients.map((r) => findMember(members, r).id))].filter((id) => id !== sender);
+  if (ids.length === 0) throw new UserError('Choose at least one teammate other than yourself.');
+  return ids.sort();
 }
 
-export function requireLead(members: Member[], login: string, action: string): void {
-  if (!members.find((m) => m.login === login)?.isLead) throw new UserError(`Only a team lead can ${action}.`);
+export function requireLead(members: Member[], id: string, action: string): void {
+  if (!members.find((m) => m.id === id)?.isLead) throw new UserError(`Only a team lead can ${action}.`);
 }
