@@ -1,0 +1,30 @@
+{
+  "display_information": {
+    "name": "Team Sync",
+    "description": "Keeps teammates in sync while they work with Claude Code."
+  },
+  "oauth_config": {
+    "redirect_urls": ["http://localhost:41789/slack"],
+    "scopes": {
+      "user": [
+        "chat:write",
+        "groups:read",
+        "groups:write",
+        "groups:history",
+        "im:read",
+        "im:write",
+        "im:history",
+        "mpim:read",
+        "mpim:write",
+        "mpim:history",
+        "users:read"
+      ]
+    },
+    "pkce_enabled": true
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": true
+  }
+}
