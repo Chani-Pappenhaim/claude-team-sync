@@ -163,7 +163,7 @@ describe('Feature: the bundled plugin', () => {
     const preview = () => lea.use('preview', { tool: 'send_message', input: inWords });
     expect(JSON.parse((await preview()).text).draft).toContain('נוסח: אישור במילים');
     expect((await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview' })).systemMessage).toContain('אל: רחל (ערוץ פרטי, רק לכן)');
-    expect((await lea.hook('UserPromptSubmit', { prompt: 'אני מאשרת' })).hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('approved') });
+    expect((await lea.hook('UserPromptSubmit', { prompt: 'מעולה, תעבירי לה ותמשיכי לבדיקות' })).hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('in whatever words') });
     expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('allow');
     expect((await lea.use('send_message', inWords, false)).failed).toBe(false);
     expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');

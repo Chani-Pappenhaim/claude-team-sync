@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isApproval } from '../core/consent.ts';
+import { mayApprove } from '../core/consent.ts';
 import { UserError } from '../core/errors.ts';
 import { describeSize } from '../core/attachment.ts';
 import { cleanText, EVERYONE, type MessageKind } from '../core/message.ts';
@@ -53,13 +53,13 @@ export function display(local: LocalStore, conversation: string): string | null 
 }
 
 /**
- * Takes in what the user wrote. Her approval counts only for what was shown last, and only in her very next message.
- * Returns whether it approved something.
+ * Takes in what the user wrote. It can approve only what was shown last, and only as her very next message.
+ * Returns whether it can be an approval. Claude, who understands the words, sends only if it is one.
  */
 export function hearUser(local: LocalStore, conversation: string, message: string): boolean {
   const preview = local.read<Preview>(previewOf(conversation));
   if (!preview) return false;
-  const isApproved = preview.isDisplayed && !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
+  const isApproved = preview.isDisplayed && !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && mayApprove(message);
   if (isApproved) local.write(previewOf(conversation), { ...preview, isApproved } satisfies Preview);
   else local.remove(previewOf(conversation));
   return isApproved;

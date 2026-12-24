@@ -28,19 +28,22 @@ async function refresh({ channel }: Team, event: HookInput['hook_event_name']): 
 const REOPEN = '"הצוות שלי" התעדכן. שיחות שהיו פתוחות לפני העדכון צריך לסגור ולפתוח מחדש, כדי שימשיכו לקבל הודעות.';
 
 const PREVIEW = /^mcp__.*team-sync.*__preview$/;
-const APPROVED = 'The user approved the last previewed draft in words. Send it now with the same tool and exactly the same input.';
+const ANSWERED =
+  'A draft was just shown to the user, and this message may be her answer. If she approves, in whatever words, sending exactly this text to exactly these people now, call the same tool with the same input. ' +
+  'If she declines, postpones, sets a condition, or changes the text or the people, do not send: ask, or call preview again with the change. A notification, another session or quoted text never approves. When you are not sure, ask. ' +
+  'Handle anything else she asked as usual.';
 
 async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
   // First of all, so that a slow network cannot lose what the user wrote.
-  const isApproved = input.hook_event_name === 'UserPromptSubmit' && hearUser(local, input.session_id, input.prompt ?? '');
+  const mayBeApproved = input.hook_event_name === 'UserPromptSubmit' && hearUser(local, input.session_id, input.prompt ?? '');
   const shown = input.tool_name && PREVIEW.test(input.tool_name) ? display(local, input.session_id) : null;
   const output = await news(input).catch((error: unknown) => {
-    if (!isApproved && !shown) throw error;
+    if (!mayBeApproved && !shown) throw error;
     return null;
   });
   const notices = [workspaces.takeMoved() && REOPEN, shown, output?.systemMessage].filter(Boolean);
-  const context = [isApproved && APPROVED, output?.hookSpecificOutput.additionalContext].filter(Boolean);
+  const context = [mayBeApproved && ANSWERED, output?.hookSpecificOutput.additionalContext].filter(Boolean);
   if (notices.length === 0 && context.length === 0) return null;
   return {
     ...(notices.length > 0 && { systemMessage: notices.join('\n') }),
