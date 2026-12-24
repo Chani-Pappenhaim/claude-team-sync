@@ -51,6 +51,27 @@ const STYLE = `
   form { margin: 0; }
   summary { cursor: pointer; }
   details { margin-top: 8px; }
+  a { color: var(--main); }
+  main:has(.home) { max-width: 860px; display: flex; flex-direction: column; }
+  .top { order: -1; display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; color: var(--soft); font-size: 15px; }
+  .leave { position: relative; margin: 0; flex: none; }
+  .leave summary { list-style: none; }
+  .leave summary::-webkit-details-marker, .project summary::-webkit-details-marker { display: none; }
+  .leave > div { position: absolute; z-index: 1; top: calc(100% + 6px); inset-inline-end: 0; width: 260px; padding: 16px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  .home { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 28px; margin-top: 12px; }
+  .home aside { position: sticky; top: 24px; align-self: start; padding: 20px; background: var(--page); border: 1px solid var(--line); border-radius: 12px; }
+  .home aside h2 { margin: 0 0 12px; }
+  .projects { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .projects > li { margin: 0; }
+  .project { margin: 0; border: 1px solid var(--line); border-radius: 12px; }
+  .project[open], .project:hover { border-color: var(--main); }
+  .project summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 16px 18px; border-radius: 12px; list-style: none; overflow-wrap: anywhere; }
+  .project summary strong { font-size: 18px; }
+  .project summary small { grid-row: 2; color: var(--soft); font-size: 15px; }
+  .project summary::after { content: ""; grid-area: 1 / 2 / 3 / 3; width: 9px; height: 9px; margin-inline: 12px 4px; border: solid var(--soft); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .project[open] summary::after { transform: rotate(225deg); }
+  .project .actions { margin: 0; padding: 0 18px 18px; }
+  @media (max-width: 720px) { .home { grid-template-columns: minmax(0, 1fr); } .home aside { position: static; } }
   .say { display: block; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); }`;
 
 export const page = (title: string, content: string, heading = title, head = '') => `<!doctype html>

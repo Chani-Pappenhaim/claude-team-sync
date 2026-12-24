@@ -126,7 +126,12 @@ describe('Feature: managing the team from the window', () => {
     const page = await see();
     expect(page).toContain(`${inProject()}">הצוות</a>`);
     expect(page).toContain('עוד לא חיברת שיחות');
-    for (const way of ['פתיחת פרויקט חדש', 'בקשה להצטרף לפרויקט קיים']) expect(page).toContain(way);
+    for (const way of ['פרויקט חדש', 'פתיחת הפרויקט', 'בקשה להצטרף לפרויקט קיים']) expect(page).toContain(way);
+    // Each project is closed until it is pressed, and its buttons are inside it.
+    const [project] = /<details class="project"[\s\S]*?<\/details>/.exec(page)!;
+    expect(project).toMatch(/^<details class="project" name="project"><summary>/);
+    for (const button of ['חיבור שיחות', 'הצוות']) expect(project.split('</summary>')[1]).toContain(button);
+    expect(page.indexOf('התנתקות')).toBeLessThan(page.indexOf(project));
     await open(computerOf(team.site, 'UNOA'));
     expect(await see()).toContain('עוד אין לך פרויקט משותף');
   });
