@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, claudeProjectIn, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-481f7032.mjs";
+import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, claudeProjectIn, downloads, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-4958b06d.mjs";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -175,6 +175,8 @@ const addWorkspacePage = (links, workspaces, problem) => page("סביבת Slack 
     <li>${form(`${links.root}/add`, "<label class=\"field\">מדביקים אותו כאן<input name=\"client\" required autocomplete=\"off\" dir=\"ltr\" inputmode=\"decimal\" placeholder=\"123456789.123456789\"></label><button class=\"button\">חיבור</button>")}</li>
   </ol>
   <p class="soft">המזהה הזה אינו סיסמה. את <bdi>Client Secret</bdi> לא מעתיקים ולא שולחים לאף אחת.</p>`);
+/** Connections of earlier versions were approved without files. Everything else goes on working. */
+const filesNote = ({ root }, { permissions, clientId }) => ["files:read", "files:write"].every((p) => permissions?.given.includes(p)) ? "" : `<div class="note"><p>כדי לשלוח ולפתוח קבצים דרך קלוד, מאשרים פעם אחת ב-Slack. שאר הדברים עובדים כרגיל.</p>${form(`${root}/join/${clientId}`, "<button class=\"quiet\">אישור קבצים</button>")}</div>`;
 /** The link that lets others join this workspace with one press. */
 const invitationPage = (links, { clientId, workspaceName }) => page("קישור הצטרפות", `
   <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות". אם הקישור לא נפתח אצלן, מדביקים אותו בחלון "הצוות שלי".</p>
@@ -205,7 +207,7 @@ function homePage(links, { settings, workspaces, projects, message }) {
 	const list = projects.length > 0 ? `<ul class="projects">${projects.map(card).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
 	return page("הפרויקטים המשותפים", `<div class="top">${greeting(settings.name)}
   <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</div></details></div>
-  ${tabs(links, workspaces, settings.workspace)}${note(message)}
+  ${tabs(links, workspaces, settings.workspace)}${note(message)}${filesNote(links, settings)}
   <div class="home"><div>${list}</div>
   <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
@@ -579,6 +581,7 @@ async function stopOpenWindow() {
 async function uninstall() {
 	await stopOpenWindow();
 	await Promise.all([installer.uninstall().catch(() => {}), ...workspaces.list().map(leaveSlack)]);
+	downloads.clear();
 	local.clear();
 }
 /** Serves the window until nobody has used it for a while. It opens at the given page. */

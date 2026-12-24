@@ -60,6 +60,10 @@ export const addWorkspacePage = (links: Links, workspaces: Settings[], problem: 
   </ol>
   <p class="soft">המזהה הזה אינו סיסמה. את <bdi>Client Secret</bdi> לא מעתיקים ולא שולחים לאף אחת.</p>`);
 
+/** Connections of earlier versions were approved without files. Everything else goes on working. */
+const filesNote = ({ root }: Links, { permissions, clientId }: Settings) =>
+  ['files:read', 'files:write'].every((p) => permissions?.given.includes(p)) ? '' : `<div class="note"><p>כדי לשלוח ולפתוח קבצים דרך קלוד, מאשרים פעם אחת ב-Slack. שאר הדברים עובדים כרגיל.</p>${form(`${root}/join/${clientId}`, '<button class="quiet">אישור קבצים</button>')}</div>`;
+
 /** The link that lets others join this workspace with one press. */
 export const invitationPage = (links: Links, { clientId, workspaceName }: Settings) => page('קישור הצטרפות', `
   <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות". אם הקישור לא נפתח אצלן, מדביקים אותו בחלון "הצוות שלי".</p>
@@ -109,7 +113,7 @@ export function homePage(links: Links, { settings, workspaces, projects, message
     : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
   return page('הפרויקטים המשותפים', `<div class="top">${greeting(settings.name)}
   <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</div></details></div>
-  ${tabs(links, workspaces, settings.workspace)}${note(message)}
+  ${tabs(links, workspaces, settings.workspace)}${note(message)}${filesNote(links, settings)}
   <div class="home"><div>${list}</div>
   <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>

@@ -355,6 +355,14 @@ describe('Feature: several Slack workspaces', () => {
     expect(await see()).toContain('<bdi>app</bdi>');
   });
 
+  it('Given a connection from before files, When she opens the tab, Then she can allow files there, and only there', async () => {
+    there.settings.permissions = { asked: [], given: ['chat:write'] };
+    const page = await see(inWorkspace('', 'T2'));
+    expect(page).toContain('אישור קבצים');
+    expect(page).toContain(`join/${shopClient}"`);
+    expect(await see()).not.toContain('אישור קבצים');
+  });
+
   it('Given she leaves one workspace, Then the other stays', async () => {
     expect(await press(inWorkspace('leave', 'T2'))).toContain(`join/${shopClient}`);
     expect(await see()).toContain('<bdi>app</bdi>');
@@ -365,7 +373,7 @@ describe('Feature: several Slack workspaces', () => {
     const page = await see('add');
     const link = /href="(https:&#47;&#47;|https:\/\/)(api\.slack\.com[^"]+)"/.exec(page)![2]!.replace(/&#(\d+);/g, (_, c: string) => String.fromCharCode(Number(c)));
     const { oauth_config: wanted } = JSON.parse(new URL(`https://${link}`).searchParams.get('manifest_json')!);
-    expect(wanted.scopes.user).toEqual(['chat:write', 'groups:read', 'groups:write', 'groups:history', 'users:read']);
+    expect(wanted.scopes.user).toEqual(['chat:write', 'groups:read', 'groups:write', 'groups:history', 'users:read', 'files:read', 'files:write']);
     expect(await press('add', [['client', 'xoxp-secret']])).toContain('זה לא נראה כמו קישור');
     expect(await press('add', [['client', ' 55555.66666 ']])).toContain('client_id=55555.66666');
   });

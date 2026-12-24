@@ -1,9 +1,10 @@
+import type { SharedFile } from '../core/attachment.ts';
 import { channelNameFor, describeRoom } from '../core/channel.ts';
 import { UserError } from '../core/errors.ts';
 import { addLabel, cleanText, EVERYONE, isForEveryone, MAX_TEXT, removeLabel, type Details, type MessageKind } from '../core/message.ts';
-import { requireLead, resolveRecipients, type Member } from '../core/team.ts';
+import { requireLead, resolveRecipients, taggedIn, type Member } from '../core/team.ts';
 import { Conversations, secondsOf, type Located } from './conversations.ts';
-import { scopeOf } from './ports.ts';
+import { scopeOf, type Attachment } from './ports.ts';
 import { findRooms, openRoom, type Room, type RoomKind } from './rooms.ts';
 import type { Roster, TeamContext } from './roster.ts';
 
@@ -21,6 +22,11 @@ export interface TeamMessage {
   sentAt: string;
   text: string;
   isPrivate: boolean;
+  /** Teammates that the text tags. */
+  tagged: string[];
+  /** Whether it tags teammates and not this person. */
+  isForOthers: boolean;
+  files: SharedFile[];
 }
 
 export interface SyncOptions {
@@ -74,6 +80,19 @@ export class Messenger {
     const checked = this.check(text);
     if (isForEveryone(to)) return this.post(kind, { id: await roster.channelId(), people: null }, checked);
     return this.post(kind, await this.openRoom(to), checked);
+  }
+
+  /** Sends files, with or without a text, as one message. */
+  async sendFiles(recipients: string[], text: string, files: Attachment[]): Promise<void> {
+    const to = await this.recipients(recipients);
+    const { id, people } = isForEveryone(to) ? { id: await this.context.roster.channelId(), people: null } : await this.openRoom(to);
+    await this.context.chat.share(id, { text: cleanText(text) && this.check(text), files });
+    // It was sent, even if reading it back fails.
+    await this.conversations.update(id, people).catch(() => {});
+  }
+
+  async filesOf(id: string): Promise<SharedFile[]> {
+    return (await this.find(id)).entry.files ?? [];
   }
 
   /** Answers where the original was written: privately when it was private, and to everyone otherwise. */
@@ -156,6 +175,8 @@ export class Messenger {
       const mentioned = members.find((m) => m.id === id);
       return mentioned ? `@${mentioned.name}` : all;
     });
+    const text = details?.isCleared ? '' : names(details ? removeLabel(entry.text) : entry.text);
+    const tagged = taggedIn(entry.text, members).map((m) => m.id);
     return {
       id: idOf(located),
       // Anyone can mark her own message as a task in Slack, but only a lead's mark counts.
@@ -165,8 +186,11 @@ export class Messenger {
       to: people ? people.filter((id) => id !== entry.author) : [EVERYONE],
       replyTo: details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`),
       sentAt: new Date(secondsOf(entry.ts) * 1000).toISOString(),
-      text: details?.isCleared ? '' : names(details ? removeLabel(entry.text) : entry.text),
+      text,
       isPrivate: people !== null,
+      tagged,
+      isForOthers: tagged.length > 0 && !tagged.includes(this.context.settings.user),
+      files: entry.files ?? [],
     };
   }
 

@@ -1,3 +1,4 @@
+import type { SharedFile } from '../core/attachment.ts';
 import type { Channel, Project } from '../core/channel.ts';
 import type { Details } from '../core/message.ts';
 import type { Person } from '../core/team.ts';
@@ -12,6 +13,17 @@ export interface ChatEntry {
   threadTs: string | null;
   /** Changes whenever the answers under this message change. Null when there are none. */
   thread: string | null;
+  /** Missing in copies that an earlier version saved. */
+  files?: SharedFile[];
+}
+
+/** A file that the user wants to send. */
+export interface Attachment {
+  name: string;
+  folder: string;
+  bytes: Uint8Array;
+  /** Changes whenever the content changes. */
+  fingerprint: string;
 }
 
 /** The chat service that carries the team's messages, in private channels only. */
@@ -29,7 +41,17 @@ export interface TeamChat {
   history(conversation: string, options: { since: string; limit: number }): Promise<{ entries: ChatEntry[]; hasMore: boolean }>;
   thread(conversation: string, ts: string): Promise<ChatEntry[]>;
   post(conversation: string, message: { text: string; details: Details; threadTs?: string }): Promise<ChatEntry>;
+  /** Sends files as one message. */
+  share(conversation: string, message: { text: string; files: Attachment[] }): Promise<void>;
+  download(file: SharedFile): Promise<Uint8Array>;
   remove(conversation: string, ts: string): Promise<void>;
+}
+
+/** Where files from teammates are kept on this computer. */
+export interface Downloads {
+  find(id: string, name: string): string | null;
+  /** Returns the full path. */
+  save(id: string, name: string, bytes: Uint8Array): string;
 }
 
 /** Private data kept on this computer only. */

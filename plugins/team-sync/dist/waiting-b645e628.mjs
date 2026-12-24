@@ -8,11 +8,11 @@ function startWaiting(local, conversation, wait) {
 /** Ends the wait of a conversation in which work goes on, because news reaches it anyway. */
 const stopWaiting = (local, conversation) => local.remove(nameOf(conversation));
 const isWaiting = (local, conversation, wait) => local.read(nameOf(conversation))?.wait === wait;
-/** Messages worth waking an idle conversation for. Each one wakes a single conversation on this computer. */
+/** Messages worth waking an idle conversation for. One that tags only others waits until the user writes. Each one wakes a single conversation on this computer. */
 function newsToWakeFor({ messenger, inbox, local, user }) {
 	const shown = inbox.shown();
 	if (!shown) return [];
-	const unclaimed = messenger.messages().filter((m) => !shown.has(m.id) && m.author !== user && m.kind !== "status").filter((m) => local.claim(`woken/${m.id}`));
+	const unclaimed = messenger.messages().filter((m) => !shown.has(m.id) && m.author !== user && m.kind !== "status" && !m.isForOthers).filter((m) => local.claim(`woken/${m.id}`));
 	local.prune("woken");
 	return unclaimed;
 }

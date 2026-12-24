@@ -5,7 +5,7 @@ import { RETURN_PORT } from '../adapters/slack-app.ts';
 import { openWindowsBrowser } from '../adapters/slack-sign-in.ts';
 import { knownConversations } from '../panel/conversations.ts';
 import { Panel } from '../panel/server.ts';
-import { installer, leaveSlack, links, local, openChat, openProject, remember, site, testBrowser, workspaces } from './compose.ts';
+import { downloads, installer, leaveSlack, links, local, openChat, openProject, remember, site, testBrowser, workspaces } from './compose.ts';
 
 const IDLE_MS = 20 * 60_000;
 const RECORD = 'panel';
@@ -28,6 +28,7 @@ async function stopOpenWindow(): Promise<void> {
 async function uninstall(): Promise<void> {
   await stopOpenWindow();
   await Promise.all([installer.uninstall().catch(() => {}), ...workspaces.list().map(leaveSlack)]);
+  downloads.clear();
   local.clear();
 }
 

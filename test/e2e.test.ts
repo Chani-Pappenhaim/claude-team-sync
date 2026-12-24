@@ -41,7 +41,7 @@ async function claudeOf(user: string) {
     tools: async () => (await request('tools/list', {})).result.tools.map((t: { name: string }) => t.name),
     /** Asks for approval first, as Claude Code does, unless told not to. */
     use: async (name: string, args: object = {}, isAsked = true) => {
-      if (isAsked && /^(send_message|reply|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
+      if (isAsked && /^(send_message|send_file|reply|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
       const { result } = await request('tools/call', { name, arguments: args });
       return { failed: !!result.isError, text: result.content[0].text as string };
     },
@@ -87,7 +87,7 @@ describe('Feature: the bundled plugin', () => {
     const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
     expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
-    expect(await lea.tools()).toHaveLength(15);
+    expect(await lea.tools()).toHaveLength(17);
 
     expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: null, next: expect.stringContaining('connect_conversation') });
     expect((await lea.use('open_project', { name: 'app' })).failed).toBe(false);
@@ -152,6 +152,18 @@ describe('Feature: the bundled plugin', () => {
 
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
+
+    const file = path.join(temporaryFolder(), 'תוכנית.txt');
+    fs.writeFileSync(file, 'שלב ראשון');
+    const secret = path.join(path.dirname(file), '.env');
+    fs.writeFileSync(secret, 'X=1');
+    expect((await lea.approval('send_file', { to: ['רחל'], paths: [secret] })).permissionDecision).toBe('deny');
+    expect(await lea.use('send_file', { to: ['רחל'], paths: [file] }, false)).toMatchObject({ failed: true, text: expect.stringContaining('Nothing was sent') });
+    expect(JSON.parse((await lea.use('send_file', { to: ['רחל'], paths: [file], text: 'לעיונך' })).text)).toEqual({ sent: ['תוכנית.txt'] });
+    const arrived = JSON.parse((await rachel.use('read_messages')).text).at(-1);
+    expect(arrived).toMatchObject({ text: 'לעיונך', private: true, files: ['תוכנית.txt (17 B)'] });
+    const { saved: opened } = JSON.parse((await rachel.use('open_file', { id: arrived.id })).text);
+    expect(fs.readFileSync(opened[0], 'utf8')).toBe('שלב ראשון');
 
     expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual([{ workspace: 'הצוות שלנו', isEndedInSlack: true }]);
     expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });

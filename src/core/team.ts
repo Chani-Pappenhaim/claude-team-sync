@@ -42,3 +42,20 @@ export function resolveRecipients(members: Member[], recipients: string[], sende
 export function requireLead(members: Member[], id: string, action: string): void {
   if (!members.find((m) => m.id === id)?.isLead) throw new UserError(`Only a team lead can ${action}.`);
 }
+
+const EVERYONE_TAGS = /@(?:channel|here|everyone|subteam)(?![\p{L}\p{N}_])/u;
+
+/** The teammates a text tags with @, or an empty list when it tags nobody or everybody. */
+export function taggedIn(text: string, members: Member[]): Member[] {
+  if (EVERYONE_TAGS.test(text)) return [];
+  // The longest name is matched first, so that a full name does not also count for someone with a shorter one.
+  const names = members.flatMap((member) => [member.name, member.handle, member.id].map((name) => ({ name, member }))).sort((a, b) => b.name.length - a.name.length);
+  const found = new Set<Member>();
+  for (const { index } of text.matchAll(/(?<![\p{L}\p{N}_.])@/gu)) {
+    const rest = text.slice(index + 1);
+    const match = names.find(({ name }) => rest.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
+    // A name that two teammates share counts for both.
+    if (match) for (const { member } of names.filter(({ name }) => same(name, match.name))) found.add(member);
+  }
+  return [...found];
+}
