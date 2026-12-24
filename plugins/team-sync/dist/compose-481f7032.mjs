@@ -6577,6 +6577,7 @@ var SlackChat = class {
 };
 // src/app/workspaces.ts
 const FOLDER = "workspaces";
+const MOVED = "moved";
 const nameOf = (workspace) => `${FOLDER}/${workspace}`;
 /** Where the protected connection of one workspace is kept. */
 const connectionName = (workspace) => `connections/${workspace}`;
@@ -6591,7 +6592,7 @@ var Workspaces = class {
 	}
 	list() {
 		this.adoptOnlyOne();
-		return this.local.names(FOLDER).map((name) => this.local.read(name)).filter((s) => s !== null).sort((a, b) => a.joinedAt - b.joinedAt);
+		return this.saved().sort((a, b) => a.joinedAt - b.joinedAt);
 	}
 	find(workspace) {
 		return this.list().find((s) => s.workspace === workspace) ?? null;
@@ -6602,19 +6603,33 @@ var Workspaces = class {
 	remove(workspace) {
 		this.local.remove(nameOf(workspace));
 	}
-	/** Moves the records of a version that knew a single workspace. */
+	/** Tells once that the records moved, because conversations of the earlier version no longer find them. */
+	takeMoved() {
+		const isMoved = this.local.read(MOVED) !== null;
+		if (isMoved) this.local.remove(MOVED);
+		return isMoved;
+	}
+	/** Moves the records of a version that knew a single workspace. What that version saved is always the newest. */
 	adoptOnlyOne() {
 		const only = this.local.read("settings");
-		if (!only) return;
 		const connection = this.local.read("connection");
-		if (connection && !this.local.read(connectionName(only.workspace))) this.local.write(connectionName(only.workspace), connection);
-		this.save({
-			...only,
-			clientId: this.firstClientId,
-			joinedAt: 0
-		});
+		if (!only && !connection) return;
+		const workspace = only?.workspace ?? this.saved().find((s) => s.joinedAt === 0)?.workspace;
+		if (!workspace) return;
+		if (connection) this.local.write(connectionName(workspace), connection);
+		if (only) {
+			this.save({
+				...only,
+				clientId: this.firstClientId,
+				joinedAt: 0
+			});
+			this.local.write(MOVED, {});
+		}
 		this.local.remove("settings");
 		this.local.remove("connection");
+	}
+	saved() {
+		return this.local.names(FOLDER).map((name) => this.local.read(name)).filter((s) => s !== null);
 	}
 };
 // src/adapters/slack-session.ts

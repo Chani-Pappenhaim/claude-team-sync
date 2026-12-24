@@ -1,7 +1,7 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
 import { stopWaiting } from '../app/waiting.ts';
-import { currentConversation, local, noteConversation, openTeam, type Team } from './compose.ts';
+import { currentConversation, local, noteConversation, openTeam, type Team, workspaces } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
 
 const NETWORK_BUDGET_MS = 6000;
@@ -22,8 +22,15 @@ async function refresh({ channel }: Team, event: HookInput['hook_event_name']): 
   await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
 }
 
+const REOPEN = '"הצוות שלי" התעדכן. שיחות שהיו פתוחות לפני העדכון צריך לסגור ולפתוח מחדש, כדי שימשיכו לקבל הודעות.';
+
 async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
+  const output = await news(input);
+  return workspaces.takeMoved() ? { ...output, systemMessage: [REOPEN, output?.systemMessage].filter(Boolean).join('\n') } : output;
+}
+
+async function news(input: HookInput): Promise<{ systemMessage?: string; hookSpecificOutput: object } | null> {
   if (input.hook_event_name === 'SessionStart') noteConversation(input.session_id);
   if (input.hook_event_name === 'UserPromptSubmit') stopWaiting(local, input.session_id);
   const team = await openTeam({ ...currentConversation(), id: input.session_id }, NETWORK_BUDGET_MS);

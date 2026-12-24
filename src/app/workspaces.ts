@@ -1,6 +1,7 @@
 import type { LocalStore, Settings } from './ports.ts';
 
 const FOLDER = 'workspaces';
+const MOVED = 'moved';
 const nameOf = (workspace: string) => `${FOLDER}/${workspace}`;
 
 /** Where the protected connection of one workspace is kept. */
@@ -19,8 +20,7 @@ export class Workspaces {
 
   list(): Settings[] {
     this.adoptOnlyOne();
-    const all = this.local.names(FOLDER).map((name) => this.local.read<Settings>(name)).filter((s) => s !== null);
-    return all.sort((a, b) => a.joinedAt - b.joinedAt);
+    return this.saved().sort((a, b) => a.joinedAt - b.joinedAt);
   }
 
   find(workspace: string): Settings | null {
@@ -35,14 +35,31 @@ export class Workspaces {
     this.local.remove(nameOf(workspace));
   }
 
-  /** Moves the records of a version that knew a single workspace. */
+  /** Tells once that the records moved, because conversations of the earlier version no longer find them. */
+  takeMoved(): boolean {
+    const isMoved = this.local.read(MOVED) !== null;
+    if (isMoved) this.local.remove(MOVED);
+    return isMoved;
+  }
+
+  /** Moves the records of a version that knew a single workspace. What that version saved is always the newest. */
   private adoptOnlyOne(): void {
     const only = this.local.read<Omit<Settings, 'clientId' | 'joinedAt'>>('settings');
-    if (!only) return;
     const connection = this.local.read('connection');
-    if (connection && !this.local.read(connectionName(only.workspace))) this.local.write(connectionName(only.workspace), connection);
-    this.save({ ...only, clientId: this.firstClientId, joinedAt: 0 });
+    if (!only && !connection) return;
+    // The earlier version may finish renewing the connection after its settings moved.
+    const workspace = only?.workspace ?? this.saved().find((s) => s.joinedAt === 0)?.workspace;
+    if (!workspace) return;
+    if (connection) this.local.write(connectionName(workspace), connection);
+    if (only) {
+      this.save({ ...only, clientId: this.firstClientId, joinedAt: 0 });
+      this.local.write(MOVED, {});
+    }
     this.local.remove('settings');
     this.local.remove('connection');
+  }
+
+  private saved(): Settings[] {
+    return this.local.names(FOLDER).map((name) => this.local.read<Settings>(name)).filter((s) => s !== null);
   }
 }

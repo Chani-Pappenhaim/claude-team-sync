@@ -351,6 +351,7 @@ describe('Feature: several Slack workspaces', () => {
     const page = await see(inWorkspace('', 'T2'));
     expect(page).toContain('משהו לא הסתדר');
     expect(page).toContain('w/T1/"');
+    expect(page).toContain(`/join/${shopClient}"`);
     expect(await see()).toContain('<bdi>app</bdi>');
   });
 

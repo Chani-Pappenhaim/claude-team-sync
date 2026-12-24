@@ -179,6 +179,19 @@ describe('Feature: the bundled plugin', () => {
     expect(fs.existsSync(home)).toBe(false);
   }, 40_000);
 
+  it('Given a computer of the earlier version, When it is updated, Then she stays connected and is told once to reopen conversations', async () => {
+    const lea = await claudeOf('ULEA');
+    await lea.use('setup');
+    const local = new FileStore(lea.env.TEAM_SYNC_HOME);
+    const { clientId: _, joinedAt: __, ...earlier } = local.read<Record<string, unknown>>('workspaces/T1')!;
+    local.write('settings', earlier);
+    local.write('connection', local.read('connections/T1'));
+    for (const name of ['workspaces/T1', 'connections/T1']) local.remove(name);
+    expect(await lea.hook('SessionStart', { source: 'startup' })).toEqual({ systemMessage: expect.stringContaining('לסגור ולפתוח מחדש') });
+    expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
+    expect((await lea.use('connect_conversation', { project: 'app' })).failed).toBe(false);
+  }, 30_000);
+
   it('Given no connection to the network, When a hook runs, Then the user is not interrupted', async () => {
     const lea = await claudeOf('ULEA');
     await lea.use('setup');

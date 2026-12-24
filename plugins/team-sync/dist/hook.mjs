@@ -1,6 +1,6 @@
 import { text } from "node:stream/consumers";
 import { stopWaiting } from "./waiting-b645e628.mjs";
-import { _enum, currentConversation, local, noteConversation, object, openTeam, string } from "./compose-481f7032.mjs";
+import { _enum, currentConversation, local, noteConversation, object, openTeam, string, workspaces } from "./compose-481f7032.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
@@ -27,8 +27,16 @@ async function refresh({ channel }, event) {
 	});
 	await Promise.race([work.catch(() => {}), new Promise((resolve) => setTimeout(resolve, NETWORK_BUDGET_MS))]);
 }
+const REOPEN = "\"הצוות שלי\" התעדכן. שיחות שהיו פתוחות לפני העדכון צריך לסגור ולפתוח מחדש, כדי שימשיכו לקבל הודעות.";
 async function run(input) {
 	if (input.agent_id) return null;
+	const output = await news(input);
+	return workspaces.takeMoved() ? {
+		...output,
+		systemMessage: [REOPEN, output?.systemMessage].filter(Boolean).join("\n")
+	} : output;
+}
+async function news(input) {
 	if (input.hook_event_name === "SessionStart") noteConversation(input.session_id);
 	if (input.hook_event_name === "UserPromptSubmit") stopWaiting(local, input.session_id);
 	const team = await openTeam({

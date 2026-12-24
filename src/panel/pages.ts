@@ -47,7 +47,7 @@ export const invitePage = ({ root }: Links, { clientId, workspaceName }: Invitat
 
 /** Guides the first person of another workspace. */
 export const addWorkspacePage = (links: Links, workspaces: Settings[], problem: string | null) => page('סביבת Slack נוספת', `<div class="top">${greeting(workspaces[0]?.name ?? '')}</div>${tabs(links, workspaces, null)}${note(problem)}
-  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על קישור ההצטרפות שקיבלת, ולא צריך כלום מכאן.</p>
+  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על קישור ההצטרפות שקיבלת, ולא צריך כלום מכאן. אם הלחיצה לא פותחת כלום, מורידים ומפעילים את ההתקנה מאותו דף.</p>
   <p>את הראשונה בסביבה? עושים את זה פעם אחת:</p>
   <ol class="steps">
     <li>פותחים את Slack, בוחרים את הסביבה ולוחצים <bdi>Next</bdi> ואז <bdi>Create</bdi>. הכול כבר ממולא.<br><a class="quiet" href="${escape(NEW_APP_PAGE)}" target="_blank" rel="noopener">פתיחת Slack</a></li>
@@ -193,5 +193,7 @@ export function addPage(links: Links, project: Project, list: Person[]): string 
 export const byePage = ({ root }: Links, settings: Settings | null) => page('התנתקת', `<p>${settings ? `החיבור ל-${name(settings.workspaceName)} נמחק מהמחשב הזה.` : 'החלון נסגר.'}</p>${settings ? form(`${root}/join/${settings.clientId}`, '<button class="quiet">חיבור מחדש</button>') : ''}<p class="soft"><a class="quiet" href="${root}/">חזרה לחלון</a></p>`);
 
 /** Keeps the tabs, because the other workspaces may work well. */
-export const errorPage = (links: Links, text: string, workspaces: Settings[] = [], current: string | null = null) =>
-  page('משהו לא הסתדר', `${workspaces[0] ? `<div class="top">${greeting(workspaces[0].name)}</div>${tabs(links, workspaces, current)}` : ''}<p class="note">${escape(text)}</p><p><a class="button" href="${links.base}/">ניסיון נוסף</a></p>`);
+export const errorPage = (links: Links, text: string, workspaces: Settings[] = [], current: string | null = null) => {
+  const settings = workspaces.find((s) => s.workspace === current);
+  return page('משהו לא הסתדר', `${workspaces[0] ? `<div class="top">${greeting(workspaces[0].name)}</div>${tabs(links, workspaces, current)}` : ''}<p class="note">${escape(text)}</p><p><a class="button" href="${links.base}/">ניסיון נוסף</a></p>${settings ? form(`${links.root}/join/${settings.clientId}`, '<button class="quiet">חיבור מחדש ל-Slack</button>') : ''}`);
+};
