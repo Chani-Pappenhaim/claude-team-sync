@@ -37,12 +37,20 @@ interface Preview {
   proof: string;
   description: string;
   at: number;
+  /** Whether the draft itself was displayed to the user, and not only Claude's words about it. */
+  isDisplayed: boolean;
   isApproved: boolean;
 }
 
 const previewOf = (conversation: string) => `previews/${encodeURIComponent(conversation)}`;
 
-export const previewed = (local: LocalStore, conversation: string) => local.read<Preview>(previewOf(conversation))?.description ?? null;
+/** Gives the draft that is about to be displayed to the user. Only a displayed draft can be approved in words. */
+export function display(local: LocalStore, conversation: string): string | null {
+  const preview = local.read<Preview>(previewOf(conversation));
+  if (!preview) return null;
+  local.write(previewOf(conversation), { ...preview, isDisplayed: true } satisfies Preview);
+  return preview.description;
+}
 
 /**
  * Takes in what the user wrote. Her approval counts only for what was shown last, and only in her very next message.
@@ -51,7 +59,7 @@ export const previewed = (local: LocalStore, conversation: string) => local.read
 export function hearUser(local: LocalStore, conversation: string, message: string): boolean {
   const preview = local.read<Preview>(previewOf(conversation));
   if (!preview) return false;
-  const isApproved = !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
+  const isApproved = preview.isDisplayed && !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
   if (isApproved) local.write(previewOf(conversation), { ...preview, isApproved } satisfies Preview);
   else local.remove(previewOf(conversation));
   return isApproved;
@@ -71,29 +79,41 @@ export class Approvals {
 
   /** Describes the exact text and recipients for the user to approve, and remembers that they were shown. */
   async show(draft: Draft): Promise<string> {
-    const { local, project, roster, messenger } = this.parts;
+    const { to, description } = await this.describe(draft);
+    this.remember(draft, to);
+    return description;
+  }
+
+  private remember(draft: Draft, to: string[]): void {
+    const { local } = this.parts;
+    local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
+    local.prune('approvals');
+  }
+
+  private async describe(draft: Draft): Promise<{ to: string[]; description: string }> {
+    const { project, roster, messenger } = this.parts;
     const before = draft.edits ? await messenger.editable(draft.edits) : null;
     const existing = draft.replyTo ?? draft.edits;
     const to = existing ? await messenger.audienceOf(existing) : await messenger.recipients(draft.to);
     const nameOf = (id: string) => roster.known().find((m) => m.id === id)?.name ?? id;
     const isPublic = to.includes(EVERYONE);
     const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(', ')}` : `${to.map(nameOf).join(', ')} (ערוץ פרטי, רק לכן)`;
-    local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
-    local.prune('approvals');
     // The text comes last, so that nothing in it can pass for the lines above.
     const newChannel = !isPublic && draft.channelName ? [`שם הערוץ, אם ייפתח חדש: ${draft.channelName}`] : [];
     if (before !== null) {
       const start = before.replace(/\s+/g, ' ').slice(0, SHOWN_BEFORE);
-      return [`לערוך הודעה שנשלחה ב-Slack? פרויקט ${project.name}`, `אל: ${audience}`, `היה: ${start}${before.length > SHOWN_BEFORE ? '…' : ''}`, `נוסח חדש: ${cleanText(draft.text)}`].join('\n');
+      const description = [`לערוך הודעה שנשלחה ב-Slack? פרויקט ${project.name}`, `אל: ${audience}`, `היה: ${start}${before.length > SHOWN_BEFORE ? '…' : ''}`, `נוסח חדש: ${cleanText(draft.text)}`].join('\n');
+      return { to, description };
     }
-    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, ...newChannel, draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(' · ')}` : `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || (draft.files ? '(בלי טקסט)' : '(מחיקת הסטטוס)')}`].join('\n');
+    const description = [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, ...newChannel, draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(' · ')}` : `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || (draft.files ? '(בלי טקסט)' : '(מחיקת הסטטוס)')}`].join('\n');
+    return { to, description };
   }
 
-  /** Shows a draft in the conversation, so that the user can approve it in words. */
+  /** Prepares a draft that the user can approve in words. This alone never lets anything be sent. */
   async preview(draft: Draft, conversation: string): Promise<string> {
     const { local } = this.parts;
-    const description = await this.show(draft);
-    local.write(previewOf(conversation), { proof: this.proofOf(draft, description), description, at: Date.now(), isApproved: false } satisfies Preview);
+    const { to, description } = await this.describe(draft);
+    local.write(previewOf(conversation), { proof: this.proofOf(draft, to, description), description, at: Date.now(), isDisplayed: false, isApproved: false } satisfies Preview);
     local.prune('previews');
     return description;
   }
@@ -101,18 +121,18 @@ export class Approvals {
   /** Describes a draft that is about to be sent, and tells whether the user already approved exactly this in words. Each approval counts once. */
   async request(draft: Draft, conversation: string): Promise<{ description: string; isApproved: boolean }> {
     const { local } = this.parts;
-    const description = await this.show(draft);
+    const { to, description } = await this.describe(draft);
+    this.remember(draft, to);
     const isApproved = await local.exclusive(`approving-${encodeURIComponent(conversation)}`, async () => {
       const preview = local.read<Preview>(previewOf(conversation));
       local.remove(previewOf(conversation));
-      return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, description);
+      return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, to, description);
     });
     return { description, isApproved };
   }
 
-  private proofOf(draft: Draft, description: string): string {
-    const name = this.nameOf(draft);
-    return JSON.stringify([name, this.parts.local.read<Shown>(name)?.to, description]);
+  private proofOf(draft: Draft, to: string[], description: string): string {
+    return JSON.stringify([this.nameOf(draft), to, description]);
   }
 
   /** Returns the recipients that were shown. Refuses anything that was not shown first. */

@@ -54,8 +54,8 @@ export function claudePrograms(): string[] {
 
 /** Whether the first version is at least as new as the second one. */
 function isAtLeast(version: string, wanted: string): boolean {
-  // What follows a plus sign is the build of the same version.
-  const [a, b] = [version, wanted].map((v) => v.split(/[.+]/).map(Number)) as [number[], number[]];
+  // A fourth number is the build of the same version.
+  const [a, b] = [version, wanted].map((v) => v.split('.').map(Number)) as [number[], number[]];
   const at = [0, 1, 2, 3].find((index) => (a[index] ?? 0) !== (b[index] ?? 0));
   return at === undefined || (a[at] ?? 0) > (b[at] ?? 0);
 }

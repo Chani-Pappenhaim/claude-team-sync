@@ -1,6 +1,6 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
-import { hearUser, previewed } from '../app/approvals.ts';
+import { display, hearUser } from '../app/approvals.ts';
 import { stopWaiting } from '../app/waiting.ts';
 import { currentConversation, local, noteConversation, openTeam, type Team, workspaces } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
@@ -34,7 +34,7 @@ async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
   // First of all, so that a slow network cannot lose what the user wrote.
   const isApproved = input.hook_event_name === 'UserPromptSubmit' && hearUser(local, input.session_id, input.prompt ?? '');
-  const shown = input.tool_name && PREVIEW.test(input.tool_name) ? previewed(local, input.session_id) : null;
+  const shown = input.tool_name && PREVIEW.test(input.tool_name) ? display(local, input.session_id) : null;
   const output = await news(input).catch((error: unknown) => {
     if (!isApproved && !shown) throw error;
     return null;

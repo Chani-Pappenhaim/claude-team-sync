@@ -38,7 +38,7 @@ async function wait(conversation) {
 			user: settings.user
 		});
 		if (news.length > 0) {
-			const quiet = inbox.take(conversation).filter((m) => m.isForOthers);
+			const quiet = inbox.take(conversation).filter((m) => (m.isForOthers || m.editedAt !== null) && !news.some((n) => n.id === m.id));
 			return `📬 ${announcement(news)} (${project.name})\n${contextFor([...news, ...quiet], null, roster.known(), "idle")}`;
 		}
 		await setTimeout(LOOK_EVERY_MS);

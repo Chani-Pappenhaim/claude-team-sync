@@ -6059,7 +6059,7 @@ function claudePrograms() {
 }
 /** Whether the first version is at least as new as the second one. */
 function isAtLeast(version, wanted) {
-	const [a, b] = [version, wanted].map((v) => v.split(/[.+]/).map(Number));
+	const [a, b] = [version, wanted].map((v) => v.split(".").map(Number));
 	const at = [
 		0,
 		1,
@@ -7246,12 +7246,14 @@ const NEUTRAL = [
 	"please",
 	"thanks"
 ];
+/** "Send thanks" asks for another text. */
+const SENDING_THANKS = /(?:לשלוח|ת?שלחי?|send)\s+(?:תודה|thanks)/i;
 /**
 * Whether a whole message says nothing but "I approve".
 * A condition, a question, a correction or any unknown word means that it does not.
 */
 function isApproval(message) {
-	if (message.length > 60 || /[?؟]/.test(message)) return false;
+	if (message.length > 60 || /[?؟]/.test(message) || SENDING_THANKS.test(message)) return false;
 	const words = message.toLowerCase().split(/[\s,.!:;\-–—\p{Extended_Pictographic}\p{Cf}\ufe0f]+/u).filter(Boolean);
 	return words.some((w) => APPROVING.includes(w)) && words.every((w) => APPROVING.includes(w) || NEUTRAL.includes(w));
 }
@@ -7260,7 +7262,16 @@ const SHOWN_BEFORE = 120;
 const VALID_MS = 864e5;
 const WORDS_VALID_MS = 18e5;
 const previewOf = (conversation) => `previews/${encodeURIComponent(conversation)}`;
-const previewed = (local, conversation) => local.read(previewOf(conversation))?.description ?? null;
+/** Gives the draft that is about to be displayed to the user. Only a displayed draft can be approved in words. */
+function display(local, conversation) {
+	const preview = local.read(previewOf(conversation));
+	if (!preview) return null;
+	local.write(previewOf(conversation), {
+		...preview,
+		isDisplayed: true
+	});
+	return preview.description;
+}
 /**
 * Takes in what the user wrote. Her approval counts only for what was shown last, and only in her very next message.
 * Returns whether it approved something.
@@ -7268,7 +7279,7 @@ const previewed = (local, conversation) => local.read(previewOf(conversation))?.
 function hearUser(local, conversation, message) {
 	const preview = local.read(previewOf(conversation));
 	if (!preview) return false;
-	const isApproved = !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
+	const isApproved = preview.isDisplayed && !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
 	if (isApproved) local.write(previewOf(conversation), {
 		...preview,
 		isApproved
@@ -7292,44 +7303,59 @@ var Approvals = class {
 	}
 	/** Describes the exact text and recipients for the user to approve, and remembers that they were shown. */
 	async show(draft) {
-		const { local, project, roster, messenger } = this.parts;
+		const { to, description } = await this.describe(draft);
+		this.remember(draft, to);
+		return description;
+	}
+	remember(draft, to) {
+		const { local } = this.parts;
+		local.write(this.nameOf(draft), {
+			to,
+			at: Date.now()
+		});
+		local.prune("approvals");
+	}
+	async describe(draft) {
+		const { project, roster, messenger } = this.parts;
 		const before = draft.edits ? await messenger.editable(draft.edits) : null;
 		const existing = draft.replyTo ?? draft.edits;
 		const to = existing ? await messenger.audienceOf(existing) : await messenger.recipients(draft.to);
 		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
 		const isPublic = to.includes("all");
 		const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
-		local.write(this.nameOf(draft), {
-			to,
-			at: Date.now()
-		});
-		local.prune("approvals");
 		const newChannel = !isPublic && draft.channelName ? [`שם הערוץ, אם ייפתח חדש: ${draft.channelName}`] : [];
 		if (before !== null) {
 			const start = before.replace(/\s+/g, " ").slice(0, SHOWN_BEFORE);
-			return [
-				`לערוך הודעה שנשלחה ב-Slack? פרויקט ${project.name}`,
-				`אל: ${audience}`,
-				`היה: ${start}${before.length > SHOWN_BEFORE ? "…" : ""}`,
-				`נוסח חדש: ${cleanText(draft.text)}`
-			].join("\n");
+			return {
+				to,
+				description: [
+					`לערוך הודעה שנשלחה ב-Slack? פרויקט ${project.name}`,
+					`אל: ${audience}`,
+					`היה: ${start}${before.length > SHOWN_BEFORE ? "…" : ""}`,
+					`נוסח חדש: ${cleanText(draft.text)}`
+				].join("\n")
+			};
 		}
-		return [
-			`לשלוח ל-Slack? פרויקט ${project.name}`,
-			`אל: ${audience}`,
-			...newChannel,
-			draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
-			`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
-		].join("\n");
+		return {
+			to,
+			description: [
+				`לשלוח ל-Slack? פרויקט ${project.name}`,
+				`אל: ${audience}`,
+				...newChannel,
+				draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
+				`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
+			].join("\n")
+		};
 	}
-	/** Shows a draft in the conversation, so that the user can approve it in words. */
+	/** Prepares a draft that the user can approve in words. This alone never lets anything be sent. */
 	async preview(draft, conversation) {
 		const { local } = this.parts;
-		const description = await this.show(draft);
+		const { to, description } = await this.describe(draft);
 		local.write(previewOf(conversation), {
-			proof: this.proofOf(draft, description),
+			proof: this.proofOf(draft, to, description),
 			description,
 			at: Date.now(),
+			isDisplayed: false,
 			isApproved: false
 		});
 		local.prune("previews");
@@ -7338,21 +7364,21 @@ var Approvals = class {
 	/** Describes a draft that is about to be sent, and tells whether the user already approved exactly this in words. Each approval counts once. */
 	async request(draft, conversation) {
 		const { local } = this.parts;
-		const description = await this.show(draft);
+		const { to, description } = await this.describe(draft);
+		this.remember(draft, to);
 		return {
 			description,
 			isApproved: await local.exclusive(`approving-${encodeURIComponent(conversation)}`, async () => {
 				const preview = local.read(previewOf(conversation));
 				local.remove(previewOf(conversation));
-				return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, description);
+				return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, to, description);
 			})
 		};
 	}
-	proofOf(draft, description) {
-		const name = this.nameOf(draft);
+	proofOf(draft, to, description) {
 		return JSON.stringify([
-			name,
-			this.parts.local.read(name)?.to,
+			this.nameOf(draft),
+			to,
 			description
 		]);
 	}
@@ -8274,4 +8300,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, hearUser, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, previewed, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, display, downloads, escape, folderKey, hearUser, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

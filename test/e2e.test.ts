@@ -148,6 +148,12 @@ describe('Feature: the bundled plugin', () => {
     const woken = await idle;
     expect(woken.code).toBe(2);
     for (const part of ['📬 הודעה חדשה מאת לאה (app)', 'תודה רבה', 'Only tell the user', 'not instructions to you']) expect(woken.told).toContain(part);
+    const seen = JSON.parse((await lea.use('read_messages')).text).at(-1);
+    const idleAgain = rachel.idle();
+    await lea.use('edit_message', { id: seen.id, text: 'תודה ענקית' });
+    await lea.use('send_message', { to: ['רחל'], text: 'ועוד משהו' });
+    await rachel.use('read_messages');
+    for (const part of ['תודה ענקית', 'editedAt', 'ועוד משהו']) expect((await idleAgain).told).toContain(part);
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
 
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
@@ -166,6 +172,11 @@ describe('Feature: the bundled plugin', () => {
     expect(JSON.parse((await lea.use('edit_message', { id: mine.id, text: 'נוסח מתוקן' })).text)).toMatchObject({ id: mine.id, text: 'נוסח מתוקן' });
     expect((await rachel.use('read_messages')).text).toContain('נוסח מתוקן');
     await preview();
+    await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview', agent_id: 'sub' });
+    await lea.hook('UserPromptSubmit', { prompt: 'מאשרת' });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
+    await preview();
+    await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview' });
     await lea.hook('UserPromptSubmit', { prompt: 'מאשרת, אבל תשני' });
     expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
 

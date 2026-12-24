@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { _enum, currentConversation, hearUser, local, noteConversation, object, openTeam, previewed, string, workspaces } from "./compose-736a78d0.mjs";
+import { _enum, currentConversation, display, hearUser, local, noteConversation, object, openTeam, string, workspaces } from "./compose-736a78d0.mjs";
 import { stopWaiting } from "./waiting-b645e628.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
@@ -35,7 +35,7 @@ const APPROVED = "The user approved the last previewed draft in words. Send it n
 async function run(input) {
 	if (input.agent_id) return null;
 	const isApproved = input.hook_event_name === "UserPromptSubmit" && hearUser(local, input.session_id, input.prompt ?? "");
-	const shown = input.tool_name && PREVIEW.test(input.tool_name) ? previewed(local, input.session_id) : null;
+	const shown = input.tool_name && PREVIEW.test(input.tool_name) ? display(local, input.session_id) : null;
 	const output = await news(input).catch((error) => {
 		if (!isApproved && !shown) throw error;
 		return null;
