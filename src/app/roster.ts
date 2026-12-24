@@ -68,11 +68,11 @@ export class Roster {
   }
 
   /** Opens the project's channel. The person who opens it leads the team. */
-  async open(): Promise<Member[]> {
+  async open(chosenName: string | null = null): Promise<Member[]> {
     const { chat, project } = this.context;
     const mine = projectsIn(await chat.myChannels());
     if (mine.some((p) => p.id === project.id || p.name === project.name)) throw new UserError('PROJECT_EXISTS');
-    const channel = await chat.createChannel(channelNameFor(project.name));
+    const channel = await chat.createChannel(chosenName ?? channelNameFor(project.name), chosenName !== null);
     await chat.setPurpose(channel.id, describeChannel(project, []));
     return this.refresh();
   }

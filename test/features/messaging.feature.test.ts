@@ -183,6 +183,14 @@ describe('Feature: reading only the channels that belong to the project', () => 
     expect(team.slack.callsTo('conversations.create')).toHaveLength(2);
   });
 
+  it('Given a chosen name, When a private channel is opened, Then it has this name, a later choice does not open another, and a taken name is refused', async () => {
+    await team.rachel.messenger.send('message', ['sara'], 'א', 'עיצוב');
+    await team.rachel.messenger.send('message', ['sara'], 'ב', 'אחר');
+    expect(team.slack.room('URACHEL', 'USARA')).toMatchObject({ name: 'עיצוב', messages: [{}, {}] });
+    await expect(team.rachel.messenger.send('message', ['lea'], 'ג', 'עיצוב')).rejects.toThrow('nothing was opened or sent');
+    expect(team.slack.room('ULEA', 'URACHEL')).toBeUndefined();
+  });
+
   it('Given someone was added to a private channel in Slack, When writing privately, Then she does not get it', async () => {
     const question = await team.rachel.messenger.send('question', ['sara'], 'רק לך');
     const room = team.slack.room('URACHEL', 'USARA');

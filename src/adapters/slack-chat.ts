@@ -114,13 +114,14 @@ export class SlackChat implements TeamChat {
     return z.object({ channel }).parse(await this.call('conversations.info', { channel: id })).channel;
   }
 
-  async createChannel(name: string): Promise<Channel> {
+  async createChannel(name: string, isChosen: boolean): Promise<Channel> {
     const create = async (wanted: string) =>
       z.object({ channel }).parse(await this.call('conversations.create', { name: wanted, is_private: 'true' })).channel;
     try {
       return await create(name);
     } catch (error) {
       if (!(error instanceof ChatError && error.code === 'name_taken')) throw error;
+      if (isChosen) throw new UserError(`Slack already has a channel called "${name}", so nothing was opened or sent. Ask the user for another name.`);
       return create(`${name}-${randomInt(1000, 10_000)}`);
     }
   }

@@ -71,7 +71,7 @@ export class Messenger {
     return people ? people.filter((p) => p !== this.context.settings.user) : [EVERYONE];
   }
 
-  async send(kind: MessageKind, recipients: string[], text: string): Promise<TeamMessage> {
+  async send(kind: MessageKind, recipients: string[], text: string, channelName: string | null = null): Promise<TeamMessage> {
     const { roster, settings } = this.context;
     if (LEAD_KINDS.includes(kind)) {
       requireLead(await roster.refresh(), settings.user, kind === 'task' ? 'assign tasks' : 'pin a notice');
@@ -79,13 +79,13 @@ export class Messenger {
     const to = await this.recipients(recipients);
     const checked = this.check(text);
     if (isForEveryone(to)) return this.post(kind, { id: await roster.channelId(), people: null }, checked);
-    return this.post(kind, await this.openRoom(to), checked);
+    return this.post(kind, await this.openRoom(to, channelName), checked);
   }
 
   /** Sends files, with or without a text, as one message. */
-  async sendFiles(recipients: string[], text: string, files: Attachment[]): Promise<void> {
+  async sendFiles(recipients: string[], text: string, files: Attachment[], channelName: string | null = null): Promise<void> {
     const to = await this.recipients(recipients);
-    const { id, people } = isForEveryone(to) ? { id: await this.context.roster.channelId(), people: null } : await this.openRoom(to);
+    const { id, people } = isForEveryone(to) ? { id: await this.context.roster.channelId(), people: null } : await this.openRoom(to, channelName);
     await this.context.chat.share(id, { text: cleanText(text) && this.check(text), files });
     // It was sent, even if reading it back fails.
     await this.conversations.update(id, people).catch(() => {});
@@ -206,10 +206,10 @@ export class Messenger {
     return { mark: describeRoom(project), name: channelNameFor(project.name) };
   }
 
-  private async openRoom(to: string[]): Promise<Room> {
+  private async openRoom(to: string[], channelName: string | null): Promise<Room> {
     if (to.length > MAX_NAMED) throw new UserError(`A private message can go to up to ${MAX_NAMED} people. Write to everyone instead.`);
     const { chat, local, settings } = this.context;
-    const room = await openRoom(chat, this.roomKind, settings.user, to);
+    const room = await openRoom(chat, this.roomKind, settings.user, to, channelName);
     const saved = local.read<Rooms>(this.roomsName) ?? { fetchedAt: 0, list: [] };
     if (!saved.list.some((r) => r.id === room.id)) local.write(this.roomsName, { ...saved, list: [...saved.list, room] });
     return room;

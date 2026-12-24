@@ -17,6 +17,8 @@ export interface Draft {
   /** The answered message. */
   replyTo?: string;
   files?: Attachment[];
+  /** The name for a private channel, if a new one has to be opened. */
+  channelName?: string | null;
 }
 
 interface Shown {
@@ -46,7 +48,8 @@ export class Approvals {
     local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
     local.prune('approvals');
     // The text comes last, so that nothing in it can pass for the lines above.
-    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(' · ')}` : `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || (draft.files ? '(בלי טקסט)' : '(מחיקת הסטטוס)')}`].join('\n');
+    const newChannel = !isPublic && draft.channelName ? [`שם הערוץ, אם ייפתח חדש: ${draft.channelName}`] : [];
+    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, ...newChannel, draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(' · ')}` : `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || (draft.files ? '(בלי טקסט)' : '(מחיקת הסטטוס)')}`].join('\n');
   }
 
   /** Returns the recipients that were shown. Refuses anything that was not shown first. */
@@ -60,8 +63,8 @@ export class Approvals {
     return shown.to;
   }
 
-  private nameOf({ kind, text, to, replyTo, files }: Draft): string {
-    const content = JSON.stringify([this.parts.project.id, kind, text, to, replyTo ?? null, ...(files ?? []).map((f) => [f.folder, f.name, f.fingerprint])]);
+  private nameOf({ kind, text, to, replyTo, files, channelName }: Draft): string {
+    const content = JSON.stringify([this.parts.project.id, kind, text, to, replyTo ?? null, ...(files ?? []).map((f) => [f.folder, f.name, f.fingerprint]), ...(channelName ? [{ channelName }] : [])]);
     return `approvals/${createHash('sha256').update(content).digest('hex')}`;
   }
 }

@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, downloads, installer, intersection, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-4958b06d.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, chosenChannelName, clone, currentConversation, discriminatedUnion, downloads, installer, intersection, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-4958b06d.mjs";
 import { CONNECT_FIRST, SETUP_FIRST, announcement, describeMessage } from "./present-120aae6b.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
@@ -19710,14 +19710,14 @@ async function sendApproved(tool, input) {
 	if (draft.files) requirePermission(settings, "files:write");
 	const to = approvals.take(draft);
 	if (draft.files) {
-		await messenger.sendFiles(to, draft.text, draft.files);
+		await messenger.sendFiles(to, draft.text, draft.files, draft.channelName);
 		return { sent: draft.files.map((f) => f.name) };
 	}
 	if (draft.kind === "status") {
 		await messenger.setStatus(draft.text);
 		return { status: draft.text || null };
 	}
-	const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text);
+	const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text, draft.channelName);
 	return describeMessage(sent, roster.known());
 }
 /** Turns a result or a problem into a tool answer. */
@@ -19761,14 +19761,15 @@ function registerTools(server) {
 		description: "Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.",
 		inputSchema: object({
 			name: string().describe("The name teammates will see"),
+			channel_name: string().optional().describe("A name for its Slack channel. Without it, the name comes from the project."),
 			workspace
 		})
-	}, ({ name, workspace }) => answer(async () => {
+	}, ({ name, channel_name, workspace }) => answer(async () => {
 		const chosen = await chosenWorkspaces(workspace);
 		const [settings] = chosen;
 		if (!settings || chosen.length > 1) throw new UserError(`Ask the user in which Slack workspace to open it: ${namesOf(chosen)}.`);
 		const project = newProject(name);
-		await openProject(settings, project).roster.open();
+		await openProject(settings, project).roster.open(chosenChannelName(channel_name));
 		links.connect({
 			...project,
 			workspace: settings.workspace

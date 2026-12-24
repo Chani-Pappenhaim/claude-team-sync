@@ -6642,7 +6642,7 @@ var SlackChat = class {
 	async channel(id) {
 		return object({ channel }).parse(await this.call("conversations.info", { channel: id })).channel;
 	}
-	async createChannel(name) {
+	async createChannel(name, isChosen) {
 		const create = async (wanted) => object({ channel }).parse(await this.call("conversations.create", {
 			name: wanted,
 			is_private: "true"
@@ -6651,6 +6651,7 @@ var SlackChat = class {
 			return await create(name);
 		} catch (error) {
 			if (!(error instanceof ChatError && error.code === "name_taken")) throw error;
+			if (isChosen) throw new UserError(`Slack already has a channel called "${name}", so nothing was opened or sent. Ask the user for another name.`);
 			return create(`${name}-${randomInt(1e3, 1e4)}`);
 		}
 	}
@@ -7196,15 +7197,18 @@ var Approvals = class {
 		const { local, project, roster, messenger } = this.parts;
 		const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
 		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
-		const audience = to.includes("all") ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
+		const isPublic = to.includes("all");
+		const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
 		local.write(this.nameOf(draft), {
 			to,
 			at: Date.now()
 		});
 		local.prune("approvals");
+		const newChannel = !isPublic && draft.channelName ? [`שם הערוץ, אם ייפתח חדש: ${draft.channelName}`] : [];
 		return [
 			`לשלוח ל-Slack? פרויקט ${project.name}`,
 			`אל: ${audience}`,
+			...newChannel,
 			draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
 			`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
 		].join("\n");
@@ -7217,7 +7221,7 @@ var Approvals = class {
 		if (!shown || Date.now() - shown.at > VALID_MS) throw new UserError("Nothing was sent, because the user was not asked to approve exactly this content and these recipients. Ask the user to open a new conversation and try again.");
 		return shown.to;
 	}
-	nameOf({ kind, text, to, replyTo, files }) {
+	nameOf({ kind, text, to, replyTo, files, channelName }) {
 		const content = JSON.stringify([
 			this.parts.project.id,
 			kind,
@@ -7228,7 +7232,8 @@ var Approvals = class {
 				f.folder,
 				f.name,
 				f.fingerprint
-			])
+			]),
+			...channelName ? [{ channelName }] : []
 		]);
 		return `approvals/${createHash("sha256").update(content).digest("hex")}`;
 	}
@@ -7413,12 +7418,20 @@ function leadsOf({ creator, purpose, purposeSetBy }) {
 	const listed = purposeSetBy === creator ? DESCRIPTION.exec(purpose)?.[3]?.split(" ") ?? [] : [];
 	return [.../* @__PURE__ */ new Set([creator, ...listed])];
 }
-function channelNameFor(projectName) {
-	return `team-${projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "project"}`;
+const CHANNEL_NAME_LENGTH = 70;
+/** Slack allows letters, digits, hyphens and underscores, without capitals. */
+const toChannelName = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, CHANNEL_NAME_LENGTH);
+const channelNameFor = (projectName) => `team-${toChannelName(projectName) || "project"}`;
+/** The channel name a person chose, in the form that Slack accepts, or null when she left it empty. */
+function chosenChannelName(text) {
+	if (!text?.trim()) return null;
+	const name = toChannelName(text);
+	if (!name) throw new UserError("A channel name needs letters or digits. Ask the user for another one.");
+	return name;
 }
 /** A name for a private channel between a few people. Slack allows up to 80 characters. */
 function roomNameFor(start, handles) {
-	return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-"))].join("-").slice(0, 70);
+	return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-"))].join("-").slice(0, CHANNEL_NAME_LENGTH);
 }
 // src/core/team.ts
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -7583,14 +7596,14 @@ async function findRooms(chat, { mark }) {
 		people: (await chat.memberIds(id)).sort()
 	})));
 }
-/** Finds the room with exactly these people, or opens one. Anyone in a room can add others, so it is checked every time. */
-async function openRoom(chat, kind, user, others) {
+/** Finds the room with exactly these people, or opens one. A chosen name is only for a new one. Anyone in a room can add others, so it is checked every time. */
+async function openRoom(chat, kind, user, others, chosenName = null) {
 	const people = [.../* @__PURE__ */ new Set([...others, user])].sort();
 	const existing = (await findRooms(chat, kind)).find((room) => room.people.join() === people.join());
 	if (existing) return existing;
 	const everyone = await chat.people();
 	const handles = people.map((id) => everyone.find((p) => p.id === id)?.handle ?? id);
-	const { id } = await chat.createChannel(roomNameFor(kind.name, handles));
+	const { id } = await chat.createChannel(chosenName ?? roomNameFor(kind.name, handles), chosenName !== null);
 	await chat.setPurpose(id, kind.mark);
 	await chat.addToChannel(id, people.filter((p) => p !== user));
 	return {
@@ -7627,7 +7640,7 @@ var Messenger = class {
 		const { people } = await this.find(id);
 		return people ? people.filter((p) => p !== this.context.settings.user) : ["all"];
 	}
-	async send(kind, recipients, text) {
+	async send(kind, recipients, text, channelName = null) {
 		const { roster, settings } = this.context;
 		if (LEAD_KINDS.includes(kind)) requireLead(await roster.refresh(), settings.user, kind === "task" ? "assign tasks" : "pin a notice");
 		const to = await this.recipients(recipients);
@@ -7636,15 +7649,15 @@ var Messenger = class {
 			id: await roster.channelId(),
 			people: null
 		}, checked);
-		return this.post(kind, await this.openRoom(to), checked);
+		return this.post(kind, await this.openRoom(to, channelName), checked);
 	}
 	/** Sends files, with or without a text, as one message. */
-	async sendFiles(recipients, text, files) {
+	async sendFiles(recipients, text, files, channelName = null) {
 		const to = await this.recipients(recipients);
 		const { id, people } = isForEveryone(to) ? {
 			id: await this.context.roster.channelId(),
 			people: null
-		} : await this.openRoom(to);
+		} : await this.openRoom(to, channelName);
 		await this.context.chat.share(id, {
 			text: cleanText(text) && this.check(text),
 			files
@@ -7774,10 +7787,10 @@ var Messenger = class {
 			name: channelNameFor(project.name)
 		};
 	}
-	async openRoom(to) {
+	async openRoom(to, channelName) {
 		if (to.length > MAX_NAMED) throw new UserError(`A private message can go to up to ${MAX_NAMED} people. Write to everyone instead.`);
 		const { chat, local, settings } = this.context;
-		const room = await openRoom(chat, this.roomKind, settings.user, to);
+		const room = await openRoom(chat, this.roomKind, settings.user, to, channelName);
 		const saved = local.read(this.roomsName) ?? {
 			fetchedAt: 0,
 			list: []
@@ -7852,10 +7865,10 @@ var Roster = class {
 		return members;
 	}
 	/** Opens the project's channel. The person who opens it leads the team. */
-	async open() {
+	async open(chosenName = null) {
 		const { chat, project } = this.context;
 		if (projectsIn(await chat.myChannels()).some((p) => p.id === project.id || p.name === project.name)) throw new UserError("PROJECT_EXISTS");
-		const channel = await chat.createChannel(channelNameFor(project.name));
+		const channel = await chat.createChannel(chosenName ?? channelNameFor(project.name), chosenName !== null);
 		await chat.setPurpose(channel.id, describeChannel(project, []));
 		return this.refresh();
 	}
@@ -8074,4 +8087,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

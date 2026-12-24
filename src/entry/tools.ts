@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { UserError } from '../core/errors.ts';
 import type { Settings } from '../app/ports.ts';
 import { isImage } from '../core/attachment.ts';
-import { newProject, projectsIn } from '../core/channel.ts';
+import { chosenChannelName, newProject, projectsIn } from '../core/channel.ts';
 import { currentConversation, downloads, joinTeam, leaveSlack, links, openChat, openProject, openTeam, type Team } from './compose.ts';
 import { sendingTools, type SendingTool } from './drafts.ts';
 import { CONNECT_FIRST, describeMessage, SETUP_FIRST } from './present.ts';
@@ -44,14 +44,14 @@ async function sendApproved(tool: SendingTool, input: unknown) {
   if (draft.files) requirePermission(settings, 'files:write');
   const to = approvals.take(draft);
   if (draft.files) {
-    await messenger.sendFiles(to, draft.text, draft.files);
+    await messenger.sendFiles(to, draft.text, draft.files, draft.channelName);
     return { sent: draft.files.map((f) => f.name) };
   }
   if (draft.kind === 'status') {
     await messenger.setStatus(draft.text);
     return { status: draft.text || null };
   }
-  const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text);
+  const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text, draft.channelName);
   return describeMessage(sent, roster.known());
 }
 
@@ -98,15 +98,15 @@ export function registerTools(server: McpServer): void {
     {
       description:
         'Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.',
-      inputSchema: z.object({ name: z.string().describe('The name teammates will see'), workspace }),
+      inputSchema: z.object({ name: z.string().describe('The name teammates will see'), channel_name: z.string().optional().describe('A name for its Slack channel. Without it, the name comes from the project.'), workspace }),
     },
-    ({ name, workspace }) =>
+    ({ name, channel_name, workspace }) =>
       answer(async () => {
         const chosen = await chosenWorkspaces(workspace);
         const [settings] = chosen;
         if (!settings || chosen.length > 1) throw new UserError(`Ask the user in which Slack workspace to open it: ${namesOf(chosen)}.`);
         const project = newProject(name);
-        await openProject(settings, project).roster.open();
+        await openProject(settings, project).roster.open(chosenChannelName(channel_name));
         links.connect({ ...project, workspace: settings.workspace }, currentConversation());
         return { opened: project.name, workspace: settings.workspaceName, next: 'Add teammates with add_member.' };
       }),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channelNameFor, channelOf, describeChannel, leadsOf, newProject, projectsIn, type Channel } from '../../src/core/channel.ts';
+import { channelNameFor, channelOf, chosenChannelName, describeChannel, leadsOf, newProject, projectsIn, type Channel } from '../../src/core/channel.ts';
 import { addLabel, cleanText, removeLabel } from '../../src/core/message.ts';
 import { findMember, requireLead, resolveRecipients, type Member } from '../../src/core/team.ts';
 
@@ -75,4 +75,7 @@ describe('channel description', () => {
   });
   it.each([['My.App', 'team-my-app'], ['--', 'team-project'], ['אתר_1', 'team-אתר_1'], ['a b', 'team-a-b']])('names the channel of %s', (name, expected) =>
     expect(channelNameFor(name)).toBe(expected));
+  it.each([['Home Page!', 'home-page'], ['עיצוב דף הבית', 'עיצוב-דף-הבית'], ['  ', null], [undefined, null], ['x'.repeat(90), 'x'.repeat(70)]])('turns the chosen name %s into one that Slack accepts', (text, expected) =>
+    expect(chosenChannelName(text)).toBe(expected));
+  it('refuses a chosen name without letters or digits', () => expect(() => chosenChannelName('!!')).toThrow('needs letters'));
 });

@@ -30,7 +30,8 @@ export interface Attachment {
 export interface TeamChat {
   myChannels(): Promise<Channel[]>;
   channel(id: string): Promise<Channel>;
-  createChannel(name: string): Promise<Channel>;
+  /** When the name is taken, a chosen name is refused and any other gets a number. */
+  createChannel(name: string, isChosen: boolean): Promise<Channel>;
   setPurpose(channel: string, purpose: string): Promise<void>;
   memberIds(conversation: string): Promise<string[]>;
   /** Null for an automated account. */
