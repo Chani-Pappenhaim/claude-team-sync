@@ -1,6 +1,7 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
-import { currentConversation, noteConversation, openTeam, type Team } from './compose.ts';
+import { stopWaiting } from '../app/waiting.ts';
+import { currentConversation, local, noteConversation, openTeam, type Team } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
 
 const NETWORK_BUDGET_MS = 6000;
@@ -24,13 +25,15 @@ async function refresh({ channel }: Team, event: HookInput['hook_event_name']): 
 async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
   if (input.hook_event_name === 'SessionStart') noteConversation(input.session_id);
+  if (input.hook_event_name === 'UserPromptSubmit') stopWaiting(local, input.session_id);
   const team = await openTeam({ ...currentConversation(), id: input.session_id }, NETWORK_BUDGET_MS);
   if (!team?.channel) return null;
   await refresh(team, input.hook_event_name);
   const { inbox, project, roster } = team.channel;
-  const fresh = inbox.take(input.session_id);
+  // Several actions can end together, and each message is announced once.
+  const fresh = await local.exclusive(`showing-${encodeURIComponent(input.session_id)}`, async () => inbox.take(input.session_id));
   const overview = input.hook_event_name === 'SessionStart' ? inbox.overview() : null;
-  const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === 'PostToolUse');
+  const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === 'PostToolUse' ? 'working' : 'prompt');
   if (!context) return null;
   const notice = announcement(fresh);
   return {

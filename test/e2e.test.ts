@@ -45,6 +45,16 @@ async function claudeOf(user: string) {
       const { result } = await request('tools/call', { name, arguments: args });
       return { failed: !!result.isError, text: result.content[0].text as string };
     },
+    /** Waits as an idle conversation does, and gives the exit code with what Claude is told. */
+    idle: (extra: object = {}) =>
+      new Promise<{ code: number | null; told: string }>((resolve) => {
+        const child = spawn(process.execPath, [path.join(dist, 'wait.mjs')], { env, stdio: ['pipe', 'ignore', 'pipe'] });
+        running.push(child);
+        let told = '';
+        child.stderr!.on('data', (d) => (told += d));
+        child.on('close', (code) => resolve({ code, told }));
+        child.stdin!.end(JSON.stringify({ session_id: 's1', hook_event_name: 'Stop', ...extra }));
+      }),
     hook: (event: string, extra: object = {}) => {
       const input = JSON.stringify({ session_id: 's1', hook_event_name: event, cwd: folder, ...extra });
       const output = execFileAsync(process.execPath, [path.join(dist, 'hook.mjs')], env, input);
@@ -120,7 +130,27 @@ describe('Feature: the bundled plugin', () => {
     expect((await rachel.use('reply', { id: question.id, text: 'כן' })).failed).toBe(false);
     expect((await lea.use('read_messages')).text).toContain('כן');
     expect(await lea.hook('PostToolUse', { agent_id: 'sub' })).toBeNull();
-    expect((await lea.hook('PostToolUse')).hookSpecificOutput.additionalContext).toContain('continue the current task');
+    const { hooks } = JSON.parse(fs.readFileSync('plugins/team-sync/hooks/hooks.json', 'utf8'));
+    expect(hooks.PostToolUse.map((h: { matcher?: string }) => h.matcher)).toEqual([undefined]);
+    const announced = (await Promise.all([1, 2, 3].map(() => lea.hook('PostToolUse')))).filter(Boolean);
+    expect(announced).toHaveLength(1);
+    expect(announced[0].systemMessage).toContain('📬 הודעה חדשה מאת רחל');
+    expect(announced[0].hookSpecificOutput.additionalContext).toContain('continue the current task');
+
+    expect(hooks.Stop[0].hooks[0]).toMatchObject({ asyncRewake: true, args: ['${CLAUDE_PLUGIN_ROOT}/dist/wait.mjs'] });
+    expect(await rachel.idle({ agent_id: 'sub' })).toEqual({ code: 0, told: '' });
+    const interrupted = rachel.idle();
+    await expect.poll(() => local.names('waiting')).toHaveLength(1);
+    await rachel.hook('UserPromptSubmit', { prompt: 'x' });
+    expect(await interrupted).toEqual({ code: 0, told: '' });
+    const idle = rachel.idle();
+    await lea.use('send_message', { to: ['רחל'], text: 'תודה רבה' });
+    await rachel.use('read_messages');
+    const woken = await idle;
+    expect(woken.code).toBe(2);
+    for (const part of ['📬 הודעה חדשה מאת לאה (app)', 'תודה רבה', 'Only tell the user', 'not instructions to you']) expect(woken.told).toContain(part);
+    expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
+
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
 

@@ -1,5 +1,6 @@
 import { text } from "node:stream/consumers";
-import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
+import { stopWaiting } from "./waiting-b645e628.mjs";
+import { _enum, currentConversation, local, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
@@ -29,6 +30,7 @@ async function refresh({ channel }, event) {
 async function run(input) {
 	if (input.agent_id) return null;
 	if (input.hook_event_name === "SessionStart") noteConversation(input.session_id);
+	if (input.hook_event_name === "UserPromptSubmit") stopWaiting(local, input.session_id);
 	const team = await openTeam({
 		...currentConversation(),
 		id: input.session_id
@@ -36,9 +38,9 @@ async function run(input) {
 	if (!team?.channel) return null;
 	await refresh(team, input.hook_event_name);
 	const { inbox, project, roster } = team.channel;
-	const fresh = inbox.take(input.session_id);
+	const fresh = await local.exclusive(`showing-${encodeURIComponent(input.session_id)}`, async () => inbox.take(input.session_id));
 	const overview = input.hook_event_name === "SessionStart" ? inbox.overview() : null;
-	const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === "PostToolUse");
+	const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === "PostToolUse" ? "working" : "prompt");
 	if (!context) return null;
 	const notice = announcement(fresh);
 	return {
