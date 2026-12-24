@@ -14,10 +14,10 @@ export interface SharedFile {
 }
 
 const SECRET_NAMES = [
-  /^\.env(?!\.(?:example|sample|template)$)/, /\.env$/, /\.(?:pem|key|pfx|p12|ppk|kdbx|jks|keystore)$/, /^id_(?:rsa|dsa|ecdsa|ed25519)/,
-  /^\.(?:npmrc|netrc|pgpass|git-credentials|pypirc)$/, /^_netrc$/, /credentials/, /^client_secret/, /^secrets?\./,
+  /^\.env(?!\.(?:example|sample|template)$)/, /[^.]\.env(?:$|\.(?!example$|sample$|template$))/, /\.(?:pem|p8|key|pfx|p12|ppk|kdbx|jks|keystore)$/, /^id_(?:rsa|dsa|ecdsa|ed25519)/,
+  /^\.(?:npmrc|netrc|pgpass|git-credentials|pypirc)$/, /^_netrc$/, /credentials/, /passwords?/, /סיסמ/, /^(?:auth|access)?[-_]?tokens?\./, /service[-_]?account/, /^\.claude\.json$/, /^client_secret/, /^secrets?\./,
 ];
-const SECRET_FOLDERS = ['.ssh', '.aws', '.azure', '.gnupg', '.kube', '.claude-team-sync'];
+const SECRET_FOLDERS = ['.ssh', '.aws', '.azure', '.gnupg', '.kube', '.docker', '.claude-team-sync'];
 
 /** Whether a file probably holds passwords or keys, judged by where it is and what it is called. */
 export function isSecret(file: string): boolean {

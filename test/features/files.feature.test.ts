@@ -50,9 +50,9 @@ describe('Feature: sending files', () => {
     expect(approvals.take(draft())).toEqual(['URACHEL']);
   });
 
-  it.each(['.env', '.env.local', 'prod.env', '.ENV', 'server.pem', 'id_rsa', 'id_ed25519.pub', '.npmrc', 'aws-credentials.json', 'secrets.yml', '.env.', '.env::$DATA', '.ssh/config', 'C:\\Users\\x\\.aws\\config'])(
+  it.each(['.env', '.env.local', 'prod.env', '.ENV', 'server.pem', 'id_rsa', 'id_ed25519.pub', '.npmrc', 'aws-credentials.json', 'secrets.yml', '.env.', '.env::$DATA', '.ssh/config', 'C:\\Users\\x\\.aws\\config', 'passwords.txt', 'סיסמאות.docx', 'token.json', 'my-service-account.json', 'production.env.bak', 'AuthKey_1.p8', '.docker/config.json'])(
     'Given %s, Then it counts as a secret', (name) => expect(isSecret(name)).toBe(true));
-  it.each(['.env.example', 'environment.ts', 'keyboard.png', 'secretary.docx', 'a/env/b.txt'])('Given %s, Then it may be sent', (name) => expect(isSecret(name)).toBe(false));
+  it.each(['.env.example', 'environment.ts', 'keyboard.png', 'secretary.docx', 'a/env/b.txt', 'app.env.example', 'tokenizer.ts'])('Given %s, Then it may be sent', (name) => expect(isSecret(name)).toBe(false));
 
   it('Given a secret, a folder, an empty, missing or too large file, or a partial path, Then it is refused', () => {
     expect(() => readAttachment(make('.env'))).toThrow('passwords or keys');
@@ -60,6 +60,8 @@ describe('Feature: sending files', () => {
     expect(() => readAttachment(make('empty.txt', ''))).toThrow('is empty');
     expect(() => readAttachment(path.join(folder, 'none.txt'))).toThrow('could not be opened');
     expect(() => readAttachment('a.txt')).toThrow('full path');
+    expect(() => readAttachment('\\\\server\\share\\a.txt')).toThrow('another computer');
+    expect(() => readAttachment('//server/share/a.txt')).toThrow('another computer');
     const large = make('large.bin');
     fs.truncateSync(large, 21 * 1024 * 1024);
     expect(() => readAttachment(large)).toThrow('too large');
@@ -85,7 +87,15 @@ describe('Feature: opening files from teammates', () => {
     expect(path.basename(saved)).toMatch(/^F\d+-.*CLAUDE\.md$/);
     expect(fs.readFileSync(saved, 'utf8')).toBe('שלום');
     expect(downloads.find(file!.id, file!.name)).toBe(saved);
+    expect(fs.readFileSync(`${saved}:Zone.Identifier`, 'utf8')).toContain('ZoneId=3');
+    downloads.prune();
+    expect(fs.existsSync(saved)).toBe(true);
+    const old = Date.now() / 1000 - 31 * 86_400;
+    fs.utimesSync(saved, old, old);
+    downloads.prune();
+    expect(fs.existsSync(saved)).toBe(false);
     downloads.clear();
+    downloads.prune();
     expect(fs.existsSync(path.join(folder, 'files'))).toBe(false);
   });
 

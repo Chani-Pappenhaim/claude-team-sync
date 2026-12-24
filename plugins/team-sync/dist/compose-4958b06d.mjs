@@ -5881,12 +5881,17 @@ const MAX_FILE_BYTES = 20971520;
 const MAX_NAME$1 = 100;
 const SECRET_NAMES = [
 	/^\.env(?!\.(?:example|sample|template)$)/,
-	/\.env$/,
-	/\.(?:pem|key|pfx|p12|ppk|kdbx|jks|keystore)$/,
+	/[^.]\.env(?:$|\.(?!example$|sample$|template$))/,
+	/\.(?:pem|p8|key|pfx|p12|ppk|kdbx|jks|keystore)$/,
 	/^id_(?:rsa|dsa|ecdsa|ed25519)/,
 	/^\.(?:npmrc|netrc|pgpass|git-credentials|pypirc)$/,
 	/^_netrc$/,
 	/credentials/,
+	/passwords?/,
+	/סיסמ/,
+	/^(?:auth|access)?[-_]?tokens?\./,
+	/service[-_]?account/,
+	/^\.claude\.json$/,
 	/^client_secret/,
 	/^secrets?\./
 ];
@@ -5896,6 +5901,7 @@ const SECRET_FOLDERS = [
 	".azure",
 	".gnupg",
 	".kube",
+	".docker",
 	".claude-team-sync"
 ];
 /** Whether a file probably holds passwords or keys, judged by where it is and what it is called. */
@@ -5931,6 +5937,7 @@ const KEEP_MS$1 = 2592e6;
 /** Reads a file that the user wants to send. Files that hold passwords or keys are refused. */
 function readAttachment(file) {
 	if (!path.isAbsolute(file)) throw new UserError(`Give the full path of the file, not "${file}".`);
+	if (/^[\\/]{2}/.test(file)) throw new UserError("Files on another computer are not sent. Ask the user to copy the file to this computer first.");
 	const refuse = () => new UserError(`${path.basename(file)} probably holds passwords or keys, so it is not sent. Do not send its content in another way.`);
 	if (isSecret(file)) throw refuse();
 	let real;
@@ -5954,6 +5961,13 @@ function readAttachment(file) {
 		fingerprint: createHash("sha256").update(bytes).digest("hex")
 	};
 }
+/** Has Windows warn before it runs or fully opens the file, as with any download. */
+function markAsReceived(file) {
+	if (process.platform !== "win32") return;
+	try {
+		fs.writeFileSync(`${file}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n");
+	} catch {}
+}
 /** Keeps files that teammates sent in one folder of this computer, for a limited time. */
 var DownloadFolder = class {
 	folder;
@@ -5974,6 +5988,7 @@ var DownloadFolder = class {
 		const temporary = `${target}.${process.pid}.tmp`;
 		fs.writeFileSync(temporary, bytes, { mode: 384 });
 		fs.renameSync(temporary, target);
+		markAsReceived(target);
 		return target;
 	}
 	clear() {
@@ -5986,10 +6001,14 @@ var DownloadFolder = class {
 	target(id, name) {
 		return path.join(this.folder, `${id.replace(/\W/g, "")}-${safeName(name)}`);
 	}
+	/** Removes files that were kept long enough. */
 	prune() {
+		if (!fs.existsSync(this.folder)) return;
 		for (const name of fs.readdirSync(this.folder)) {
 			const file = path.join(this.folder, name);
-			if (Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > KEEP_MS$1) fs.rmSync(file, { force: true });
+			try {
+				if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS$1) fs.rmSync(file, { force: true });
+			} catch {}
 		}
 	}
 };
@@ -6588,7 +6607,7 @@ function toEntry(raw) {
 		text: fromSlackText(raw.text),
 		details: details ?? null,
 		threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
-		thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ""}` : null,
+		thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ""}:files` : null,
 		files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? "")).map(toFile)
 	};
 }
@@ -7438,7 +7457,7 @@ function taggedIn(text, members) {
 		member
 	}))).sort((a, b) => b.name.length - a.name.length);
 	const found = /* @__PURE__ */ new Set();
-	for (const { index } of text.matchAll(/(?<![\p{L}\p{N}_.])@/gu)) {
+	for (const { index } of text.matchAll(/(?<![A-Za-z0-9_.])@/g)) {
 		const rest = text.slice(index + 1);
 		const match = names.find(({ name }) => rest.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
 		if (match) for (const { member } of names.filter(({ name }) => same(name, match.name))) found.add(member);
@@ -7680,7 +7699,9 @@ var Messenger = class {
 	/** Everything this person may see in this project, oldest first, from the local copy. */
 	messages() {
 		const members = this.context.roster.known();
-		return this.conversations.all().map((located) => this.describe(located, members));
+		const all = this.conversations.all();
+		const authors = new Map(all.map((l) => [idOf(l), l.entry.author]));
+		return all.map((located) => this.describe(located, members, authors));
 	}
 	async find(id) {
 		const known = () => this.conversations.all().find((l) => idOf(l) === id);
@@ -7716,7 +7737,7 @@ var Messenger = class {
 			entry
 		}, roster.known());
 	}
-	describe(located, members) {
+	describe(located, members, authors = /* @__PURE__ */ new Map()) {
 		const { conversation, people, entry } = located;
 		const details = entry.details?.project === this.context.project.id ? entry.details : null;
 		const author = members.find((m) => m.id === entry.author);
@@ -7726,19 +7747,23 @@ var Messenger = class {
 			return mentioned ? `@${mentioned.name}` : all;
 		});
 		const text = details?.isCleared ? "" : names(details ? removeLabel(entry.text) : entry.text);
-		const tagged = taggedIn(entry.text, members).map((m) => m.id);
+		const tagged = taggedIn(entry.text, members).map((m) => m.id).filter((id) => id !== entry.author);
+		const replyTo = details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`);
+		const { user } = this.context.settings;
+		const isAddressed = people !== null && kind === "task" || replyTo !== null && authors.get(replyTo) === user;
+		const calledUpon = tagged.filter((id) => !people || people.includes(id));
 		return {
 			id: idOf(located),
 			kind: LEAD_KINDS.includes(kind) && !author?.isLead ? "message" : kind,
 			author: entry.author,
 			authorName: author?.name ?? entry.author,
 			to: people ? people.filter((id) => id !== entry.author) : ["all"],
-			replyTo: details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`),
+			replyTo,
 			sentAt: (/* @__PURE__ */ new Date(secondsOf(entry.ts) * 1e3)).toISOString(),
 			text,
 			isPrivate: people !== null,
 			tagged,
-			isForOthers: tagged.length > 0 && !tagged.includes(this.context.settings.user),
+			isForOthers: calledUpon.length > 0 && !calledUpon.includes(user) && !isAddressed,
 			files: entry.files ?? []
 		};
 	}

@@ -24,7 +24,7 @@ export interface TeamMessage {
   isPrivate: boolean;
   /** Teammates that the text tags. */
   tagged: string[];
-  /** Whether it tags teammates and not this person. */
+  /** Whether it is meant for the tagged teammates and not for this person. */
   isForOthers: boolean;
   files: SharedFile[];
 }
@@ -137,7 +137,9 @@ export class Messenger {
   /** Everything this person may see in this project, oldest first, from the local copy. */
   messages(): TeamMessage[] {
     const members = this.context.roster.known();
-    return this.conversations.all().map((located) => this.describe(located, members));
+    const all = this.conversations.all();
+    const authors = new Map(all.map((l) => [idOf(l), l.entry.author]));
+    return all.map((located) => this.describe(located, members, authors));
   }
 
   private async find(id: string): Promise<Located> {
@@ -166,7 +168,7 @@ export class Messenger {
     return this.describe({ conversation: id, people, entry }, roster.known());
   }
 
-  private describe(located: Located, members: Member[]): TeamMessage {
+  private describe(located: Located, members: Member[], authors = new Map<string, string>()): TeamMessage {
     const { conversation, people, entry } = located;
     const details = entry.details?.project === this.context.project.id ? entry.details : null;
     const author = members.find((m) => m.id === entry.author);
@@ -176,7 +178,12 @@ export class Messenger {
       return mentioned ? `@${mentioned.name}` : all;
     });
     const text = details?.isCleared ? '' : names(details ? removeLabel(entry.text) : entry.text);
-    const tagged = taggedIn(entry.text, members).map((m) => m.id);
+    const tagged = taggedIn(entry.text, members).map((m) => m.id).filter((id) => id !== entry.author);
+    const replyTo = details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`);
+    const { user } = this.context.settings;
+    // Someone outside a private channel is only mentioned. A task and an answer have an addressee of their own.
+    const isAddressed = (people !== null && kind === 'task') || (replyTo !== null && authors.get(replyTo) === user);
+    const calledUpon = tagged.filter((id) => !people || people.includes(id));
     return {
       id: idOf(located),
       // Anyone can mark her own message as a task in Slack, but only a lead's mark counts.
@@ -184,12 +191,12 @@ export class Messenger {
       author: entry.author,
       authorName: author?.name ?? entry.author,
       to: people ? people.filter((id) => id !== entry.author) : [EVERYONE],
-      replyTo: details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`),
+      replyTo,
       sentAt: new Date(secondsOf(entry.ts) * 1000).toISOString(),
       text,
       isPrivate: people !== null,
       tagged,
-      isForOthers: tagged.length > 0 && !tagged.includes(this.context.settings.user),
+      isForOthers: calledUpon.length > 0 && !calledUpon.includes(user) && !isAddressed,
       files: entry.files ?? [],
     };
   }

@@ -10,6 +10,8 @@ const KEEP_MS = 30 * 24 * 60 * 60_000;
 /** Reads a file that the user wants to send. Files that hold passwords or keys are refused. */
 export function readAttachment(file: string): Attachment {
   if (!path.isAbsolute(file)) throw new UserError(`Give the full path of the file, not "${file}".`);
+  // Such a path would reach another computer before the user approved anything.
+  if (/^[\\/]{2}/.test(file)) throw new UserError('Files on another computer are not sent. Ask the user to copy the file to this computer first.');
   const refuse = () => new UserError(`${path.basename(file)} probably holds passwords or keys, so it is not sent. Do not send its content in another way.`);
   if (isSecret(file)) throw refuse();
   let real: string;
@@ -27,6 +29,16 @@ export function readAttachment(file: string): Attachment {
   if (size > MAX_FILE_BYTES) throw new UserError(`${path.basename(file)} is too large. Up to ${MAX_FILE_BYTES / 1024 / 1024} MB can be sent.`);
   const bytes = fs.readFileSync(real);
   return { name: safeName(path.basename(real)), folder: path.dirname(real), bytes, fingerprint: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** Has Windows warn before it runs or fully opens the file, as with any download. */
+function markAsReceived(file: string): void {
+  if (process.platform !== 'win32') return;
+  try {
+    fs.writeFileSync(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
+  } catch {
+    // Some disks cannot keep the mark.
+  }
 }
 
 /** Keeps files that teammates sent in one folder of this computer, for a limited time. */
@@ -49,6 +61,7 @@ export class DownloadFolder implements Downloads {
     const temporary = `${target}.${process.pid}.tmp`;
     fs.writeFileSync(temporary, bytes, { mode: 0o600 });
     fs.renameSync(temporary, target);
+    markAsReceived(target);
     return target;
   }
 
@@ -61,10 +74,16 @@ export class DownloadFolder implements Downloads {
     return path.join(this.folder, `${id.replace(/\W/g, '')}-${safeName(name)}`);
   }
 
-  private prune(): void {
+  /** Removes files that were kept long enough. */
+  prune(): void {
+    if (!fs.existsSync(this.folder)) return;
     for (const name of fs.readdirSync(this.folder)) {
       const file = path.join(this.folder, name);
-      if (Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > KEEP_MS) fs.rmSync(file, { force: true });
+      try {
+        if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS) fs.rmSync(file, { force: true });
+      } catch {
+        // A file that is open in another program waits for the next time.
+      }
     }
   }
 }

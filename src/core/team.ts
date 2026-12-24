@@ -51,7 +51,8 @@ export function taggedIn(text: string, members: Member[]): Member[] {
   // The longest name is matched first, so that a full name does not also count for someone with a shorter one.
   const names = members.flatMap((member) => [member.name, member.handle, member.id].map((name) => ({ name, member }))).sort((a, b) => b.name.length - a.name.length);
   const found = new Set<Member>();
-  for (const { index } of text.matchAll(/(?<![\p{L}\p{N}_.])@/gu)) {
+  // A Hebrew letter may come before the sign, as in "and" or "to". A Latin one means an address.
+  for (const { index } of text.matchAll(/(?<![A-Za-z0-9_.])@/g)) {
     const rest = text.slice(index + 1);
     const match = names.find(({ name }) => rest.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
     // A name that two teammates share counts for both.

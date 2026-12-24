@@ -28,7 +28,11 @@ async function stopOpenWindow(): Promise<void> {
 async function uninstall(): Promise<void> {
   await stopOpenWindow();
   await Promise.all([installer.uninstall().catch(() => {}), ...workspaces.list().map(leaveSlack)]);
-  downloads.clear();
+  try {
+    downloads.clear();
+  } catch {
+    // A file that is open in another program stays.
+  }
   local.clear();
 }
 

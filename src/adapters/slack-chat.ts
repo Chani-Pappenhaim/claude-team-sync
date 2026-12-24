@@ -82,7 +82,7 @@ function toEntry(raw: SlackMessage): ChatEntry | null {
     text: fromSlackText(raw.text),
     details: details ?? null,
     threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
-    thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ''}` : null,
+    thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ''}:files` : null,
     files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? '')).map(toFile),
   };
 }

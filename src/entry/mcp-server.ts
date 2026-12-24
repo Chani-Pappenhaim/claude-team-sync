@@ -3,7 +3,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { showToast } from '../adapters/toast.ts';
 import { Watcher } from '../app/watcher.ts';
 import { keepUpdated } from '../app/updates.ts';
-import { currentConversation, installer, local, openTeam } from './compose.ts';
+import { currentConversation, downloads, installer, local, openTeam } from './compose.ts';
 import { announcement } from './present.ts';
 import { registerTools } from './tools.ts';
 
@@ -43,6 +43,7 @@ serveStdio(() => {
   return server;
 });
 process.stdin.on('close', () => process.exit(0));
+downloads.prune();
 void watch();
 // Without a network the next conversation tries again.
 void keepUpdated(local, () => installer.update()).catch(() => {});

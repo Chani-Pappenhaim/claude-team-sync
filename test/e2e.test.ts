@@ -164,6 +164,11 @@ describe('Feature: the bundled plugin', () => {
     expect(arrived).toMatchObject({ text: 'לעיונך', private: true, files: ['תוכנית.txt (17 B)'] });
     const { saved: opened } = JSON.parse((await rachel.use('open_file', { id: arrived.id })).text);
     expect(fs.readFileSync(opened[0], 'utf8')).toBe('שלב ראשון');
+    const room = slack.room('ULEA', 'URACHEL');
+    const mixed = slack.typeFile(room, 'ULEA', 'good.txt', 'טוב');
+    mixed.files!.unshift({ id: 'FOUT', name: 'outside.txt', size: 1, is_external: true });
+    const partly = JSON.parse((await rachel.use('open_file', { id: `${room.id}-${mixed.ts}` })).text);
+    expect([partly.saved.length, partly.problems]).toEqual([1, [expect.stringContaining('outside.txt: This file is not kept in Slack')]]);
 
     expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual([{ workspace: 'הצוות שלנו', isEndedInSlack: true }]);
     expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });

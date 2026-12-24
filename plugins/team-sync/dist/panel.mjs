@@ -581,7 +581,9 @@ async function stopOpenWindow() {
 async function uninstall() {
 	await stopOpenWindow();
 	await Promise.all([installer.uninstall().catch(() => {}), ...workspaces.list().map(leaveSlack)]);
-	downloads.clear();
+	try {
+		downloads.clear();
+	} catch {}
 	local.clear();
 }
 /** Serves the window until nobody has used it for a while. It opens at the given page. */

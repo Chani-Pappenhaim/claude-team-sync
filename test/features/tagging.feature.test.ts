@@ -47,6 +47,24 @@ describe('Feature: noticing who a message is for', () => {
     expect(told).toEqual([['@רחל @שרה ב', '@channel @רחל ג', 'בלי תיוג']]);
   });
 
+  const forOthers = async (reader = team.sara) => (await received(reader)).map((m) => m.isForOthers);
+
+  it('Given a private message or task that only mentions someone who is not in it, Then it is for the one who received it', async () => {
+    await team.lea.messenger.send('message', ['שרה'], 'תתאמי עם @רחל');
+    await team.lea.messenger.send('task', ['שרה', 'רחל'], 'טופס, @רחל מתחילה');
+    await team.lea.messenger.send('message', ['שרה', 'רחל'], '@רחל אפשר?');
+    expect(await forOthers()).toEqual([false, false, true]);
+  });
+
+  it('Given an answer to her own question, or a writer who tags herself, Then it is not for others', async () => {
+    const question = await team.sara.messenger.send('question', ['all'], 'מי מטפלת?');
+    await received(team.lea);
+    await team.lea.messenger.reply(question.id, 'תשאלי את @רחל');
+    type('אצלי, <@ULEA>');
+    expect(await forOthers()).toEqual([false, false, false]);
+    expect(await forOthers(team.rachel)).toEqual([false, false, false]);
+  });
+
   it('finds tags by id, username and name, without mistaking addresses or longer words', () => {
     const member = (id: string, handle: string, name: string) => ({ id, handle, name, isLead: false });
     const members = [member('U1', 'sara', 'שרה'), member('U2', 'sarac', 'שרה כהן'), member('U3', 'rachel', 'רחל'), member('U4', 'rachel2', 'רחל')];
@@ -55,8 +73,9 @@ describe('Feature: noticing who a message is for', () => {
     expect(tagged('@שרה אפשר?')).toEqual(['U1']);
     expect(tagged('@Sara')).toEqual(['U1']);
     expect(tagged('@U3 שלום')).toEqual(['U3']);
+    expect(tagged('@U3 ו@U1 ול@sarac')).toEqual(['U3', 'U1', 'U2']);
     expect(tagged('@רחל')).toEqual(['U3', 'U4']);
-    expect(tagged('mail@sara.com @שרהלה שרה')).toEqual([]);
+    expect(tagged('mail@sara @שרהלה שרה')).toEqual([]);
     expect(tagged('@subteam @שרה')).toEqual([]);
   });
 });
