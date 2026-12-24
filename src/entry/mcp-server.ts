@@ -38,7 +38,7 @@ async function watch(): Promise<never> {
 }
 
 serveStdio(() => {
-  const server = new McpServer({ name: 'team-sync', version: '1.1.0' });
+  const server = new McpServer({ name: 'team-sync', version: '1.2.0' });
   registerTools(server);
   return server;
 });
