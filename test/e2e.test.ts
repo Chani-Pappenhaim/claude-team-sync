@@ -41,7 +41,7 @@ async function claudeOf(user: string) {
     tools: async () => (await request('tools/list', {})).result.tools.map((t: { name: string }) => t.name),
     /** Asks for approval first, as Claude Code does, unless told not to. */
     use: async (name: string, args: object = {}, isAsked = true) => {
-      if (isAsked && /^(send_message|send_file|reply|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
+      if (isAsked && /^(send_message|send_file|reply|edit_message|set_status|assign_task|pin_notice)$/.test(name)) await approval(name, args);
       const { result } = await request('tools/call', { name, arguments: args });
       return { failed: !!result.isError, text: result.content[0].text as string };
     },
@@ -87,7 +87,7 @@ describe('Feature: the bundled plugin', () => {
     const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
     expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
-    expect(await lea.tools()).toHaveLength(17);
+    expect(await lea.tools()).toHaveLength(19);
 
     expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: null, next: expect.stringContaining('connect_conversation') });
     expect((await lea.use('open_project', { name: 'app' })).failed).toBe(false);
@@ -148,10 +148,37 @@ describe('Feature: the bundled plugin', () => {
     const woken = await idle;
     expect(woken.code).toBe(2);
     for (const part of ['📬 הודעה חדשה מאת לאה (app)', 'תודה רבה', 'Only tell the user', 'not instructions to you']) expect(woken.told).toContain(part);
+    const seen = JSON.parse((await lea.use('read_messages')).text).at(-1);
+    const idleAgain = rachel.idle();
+    await lea.use('edit_message', { id: seen.id, text: 'תודה ענקית' });
+    await lea.use('send_message', { to: ['רחל'], text: 'ועוד משהו' });
+    await rachel.use('read_messages');
+    for (const part of ['תודה ענקית', 'editedAt', 'ועוד משהו']) expect((await idleAgain).told).toContain(part);
     expect(await rachel.hook('UserPromptSubmit', { prompt: 'x' })).toBeNull();
 
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
+
+    const inWords = { to: ['רחל'], text: 'אישור במילים' };
+    const preview = () => lea.use('preview', { tool: 'send_message', input: inWords });
+    expect(JSON.parse((await preview()).text).draft).toContain('נוסח: אישור במילים');
+    expect((await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview' })).systemMessage).toContain('אל: רחל (ערוץ פרטי, רק לכן)');
+    expect((await lea.hook('UserPromptSubmit', { prompt: 'אני מאשרת' })).hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('approved') });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('allow');
+    expect((await lea.use('send_message', inWords, false)).failed).toBe(false);
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
+    const mine = JSON.parse((await lea.use('read_messages')).text).at(-1);
+    expect(await lea.approval('edit_message', { id: mine.id, text: 'נוסח מתוקן' })).toMatchObject({ permissionDecision: 'ask', permissionDecisionReason: 'לערוך הודעה שנשלחה ב-Slack? פרויקט app\nאל: רחל (ערוץ פרטי, רק לכן)\nהיה: אישור במילים\nנוסח חדש: נוסח מתוקן' });
+    expect(JSON.parse((await lea.use('edit_message', { id: mine.id, text: 'נוסח מתוקן' })).text)).toMatchObject({ id: mine.id, text: 'נוסח מתוקן' });
+    expect((await rachel.use('read_messages')).text).toContain('נוסח מתוקן');
+    await preview();
+    await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview', agent_id: 'sub' });
+    await lea.hook('UserPromptSubmit', { prompt: 'מאשרת' });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
+    await preview();
+    await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview' });
+    await lea.hook('UserPromptSubmit', { prompt: 'מאשרת, אבל תשני' });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
 
     const file = path.join(temporaryFolder(), 'תוכנית.txt');
     fs.writeFileSync(file, 'שלב ראשון');

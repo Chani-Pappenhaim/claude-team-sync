@@ -2,7 +2,7 @@
   "description": "Bring teammates' messages into the conversation",
   "hooks": {
     "PreToolUse": [
-      { "matcher": "mcp__.*team-sync.*__(send_message|send_file|reply|set_status|assign_task|pin_notice)", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/approve.mjs"], "timeout": 30 }] }
+      { "matcher": "mcp__.*team-sync.*__(send_message|send_file|reply|edit_message|set_status|assign_task|pin_notice)", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/approve.mjs"], "timeout": 30 }] }
     ],
     "SessionStart": [
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs"], "timeout": 15 }] }

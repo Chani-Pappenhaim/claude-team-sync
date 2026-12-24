@@ -43,6 +43,7 @@ const message = z.object({
   reply_count: z.number().optional(),
   latest_reply: z.string().optional(),
   files: z.array(file).optional(),
+  edited: z.object({ ts: z.string() }).optional(),
   metadata: z.object({ event_type: z.string(), event_payload: z.unknown() }).optional(),
 });
 type SlackMessage = z.infer<typeof message>;
@@ -84,6 +85,7 @@ function toEntry(raw: SlackMessage): ChatEntry | null {
     threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
     thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ''}:files` : null,
     files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? '')).map(toFile),
+    ...(raw.edited && { editedAt: raw.edited.ts }),
   };
 }
 
@@ -194,6 +196,13 @@ export class SlackChat implements TeamChat {
     // A sign-in or blocking page may come instead of the file.
     if (size > 0 && bytes.length !== size) throw new UserError('Something else came instead of the file. The content filter may block it. The user can try to open it in Slack.');
     return bytes;
+  }
+
+  /** What the plugin recorded beside the text stays as it was. */
+  async edit(conversation: string, ts: string, text: string): Promise<string> {
+    const answer = await this.call('chat.update', { channel: conversation, ts, text: toSlackText(text) });
+    const { message: updated } = z.object({ message: z.object({ edited: z.object({ ts: z.string() }).optional() }).optional() }).parse(answer);
+    return updated?.edited?.ts ?? `${Math.floor(Date.now() / 1000)}.000000`;
   }
 
   async remove(conversation: string, ts: string): Promise<void> {

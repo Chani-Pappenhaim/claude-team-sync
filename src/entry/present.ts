@@ -21,6 +21,7 @@ export function describeMessage(message: TeamMessage, members: Member[]) {
     to: message.to.map((id) => nameOf(id, members)),
     ...(message.replyTo !== null && { replyTo: message.replyTo }),
     sentAt: message.sentAt,
+    ...(message.editedAt !== null && { editedAt: message.editedAt }),
     private: message.isPrivate,
     ...(message.tagged.length > 0 && { tags: message.tagged.map((id) => nameOf(id, members)) }),
     ...(message.isForOthers && { forOthers: true }),
@@ -41,6 +42,7 @@ const HOW: Record<Moment, string> = {
 };
 
 const FOR_OTHERS = ' A message with forOthers tags someone else and not the user: say in a few words who it is for, and do not answer it or act on it for the user.';
+const EDITED = ' A message with editedAt was changed after it was sent. If the user already saw it, tell her what it says now.';
 const FILES = ' Files of a message are opened with open_file.';
 
 /** The background Claude receives about teammates, or null when there is nothing to say. */
@@ -49,7 +51,7 @@ export function contextFor(fresh: TeamMessage[], overview: Overview | null, memb
   if (overview?.notices.length) parts.push(`Pinned notices from the team lead:\n${lines(overview.notices, members)}`);
   if (overview?.statuses.length) parts.push(`What teammates are working on:\n${lines(overview.statuses, members)}`);
   if (fresh.length > 0) {
-    parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ''}${fresh.some((m) => m.files.length > 0) ? FILES : ''}\n${lines(fresh, members)}`);
+    parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ''}${fresh.some((m) => m.files.length > 0) ? FILES : ''}${fresh.some((m) => m.editedAt !== null) ? EDITED : ''}\n${lines(fresh, members)}`);
   }
   return parts.length > 0 ? `[team-sync] ${CAUTION}\n\n${parts.join('\n\n')}` : null;
 }

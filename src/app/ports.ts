@@ -15,6 +15,8 @@ export interface ChatEntry {
   thread: string | null;
   /** Missing in copies that an earlier version saved. */
   files?: SharedFile[];
+  /** When it was last edited, or missing when it was not. */
+  editedAt?: string;
 }
 
 /** A file that the user wants to send. */
@@ -45,6 +47,8 @@ export interface TeamChat {
   /** Sends files as one message. */
   share(conversation: string, message: { text: string; files: Attachment[] }): Promise<void>;
   download(file: SharedFile): Promise<Uint8Array>;
+  /** Replaces the text of the person's own message and returns when that was. */
+  edit(conversation: string, ts: string, text: string): Promise<string>;
   remove(conversation: string, ts: string): Promise<void>;
 }
 

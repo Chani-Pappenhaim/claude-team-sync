@@ -59,7 +59,7 @@ function explain(error: unknown): string {
   if (error instanceof UserError && error.message.startsWith('A channel name needs')) return 'בשם הערוץ צריכות להיות אותיות או ספרות.';
   if (error instanceof UserError && error.message.startsWith('The project name is too long')) return 'שם הפרויקט ארוך מדי. עד 50 תווים.';
   if (error instanceof UserError && error.message.startsWith('The project needs a name')) return 'צריך לכתוב שם לפרויקט.';
-  if (error instanceof UserError && error.message === 'CLAUDE_MISSING') return 'לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.';
+  if (error instanceof UserError && error.message === 'CLAUDE_MISSING') return 'לא מצאתי את קלוד קוד במחשב הזה. מתאים כל אחד מאלה: האפליקציה של קלוד, ההרחבה Claude Code ל-VS Code או ל-Cursor, או קלוד קוד לטרמינל. מתקינים, פותחים פעם אחת ולוחצים כאן שוב. אם אין לך מנוי לקלוד, אפשר להשתתף ישר מ-Slack בלי להתקין כלום: בקשי מראש הצוות לצרף אותך לפרויקט.';
   if (error instanceof UserError && error.message.startsWith('Slack could not be reached')) return 'אין כרגע גישה ל-Slack. בדקי את החיבור לאינטרנט או את הסינון.';
   return `הפעולה לא הושלמה. פרטים לתמיכה: ${error instanceof Error ? error.message : 'לא ידוע'}`;
 }

@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, chosenChannelName, clone, currentConversation, discriminatedUnion, downloads, installer, intersection, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-4958b06d.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, chosenChannelName, clone, currentConversation, discriminatedUnion, downloads, installer, intersection, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-736a78d0.mjs";
 import { CONNECT_FIRST, SETUP_FIRST, announcement, describeMessage } from "./present-120aae6b.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
@@ -19717,6 +19717,7 @@ async function sendApproved(tool, input) {
 		await messenger.setStatus(draft.text);
 		return { status: draft.text || null };
 	}
+	if (draft.edits) return describeMessage(await messenger.edit(draft.edits, draft.text), roster.known());
 	const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text, draft.channelName);
 	return describeMessage(sent, roster.known());
 }
@@ -19804,13 +19805,30 @@ function registerTools(server) {
 		}, currentConversation());
 		return { connectedTo: match.project.name };
 	}));
+	server.registerTool("preview", {
+		description: "Show a draft before sending it, so that the user can approve it in words. Sends nothing. Use it before every sending tool, unless the user prefers to approve in a window.",
+		inputSchema: object({
+			tool: _enum(Object.keys(sendingTools)).describe("The tool that will send it"),
+			input: record(string(), unknown()).describe("Exactly the input that this tool will get")
+		}),
+		annotations: { readOnlyHint: true }
+	}, ({ tool, input }) => answer(async () => {
+		const { approvals } = await channel();
+		const { id } = currentConversation();
+		if (!id) throw new UserError("Call the sending tool itself. The user will approve in a window.");
+		return {
+			draft: await approvals.preview(sendingTools[tool].draft(input), id),
+			next: "Show the user this draft word for word, ask whether to send it, and end your turn. When she approves in her next message, call the tool with the same input."
+		};
+	}));
 	const send = (tool, description) => server.registerTool(tool, {
-		description: `${description} The user is asked to approve the exact text and recipients.`,
+		description: `${description} Call preview first. Without an approval in words, a window asks the user to approve the exact text and recipients.`,
 		inputSchema: sendingTools[tool].inputSchema
 	}, (input) => answer(() => sendApproved(tool, input)));
 	send("send_message", "Send an update or a question to one teammate, several, or everyone.");
 	send("send_file", "Send files from this computer to one teammate, several, or everyone, with an optional text. Only files the user asked to send.");
 	send("reply", "Answer a message. A private message is answered privately.");
+	send("edit_message", "Replace the text of a message that the user herself sent. Its recipients stay. To find its id, call read_messages.");
 	send("set_status", "Tell the team what the user is working on in this project. An empty text clears it.");
 	send("assign_task", "Assign a task to teammates. Team lead only.");
 	send("pin_notice", "Pin a notice that every new conversation in this project shows. Team lead only.");

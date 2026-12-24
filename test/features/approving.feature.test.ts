@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Approvals, type Draft } from '../../src/app/approvals.ts';
+import { Approvals, display, hearUser, type Draft } from '../../src/app/approvals.ts';
 import { project, received, startTeam, type Computer, type StartedTeam } from '../support/team.ts';
 
 let team: StartedTeam;
@@ -60,5 +60,60 @@ describe('Feature: approving before sending', () => {
     team.slack.calls.length = 0;
     await approvalsOf(team.lea).show(draft);
     expect(team.slack.callsTo('chat.postMessage')).toEqual([]);
+  });
+});
+
+describe('Feature: approving in words', () => {
+  const say = (words: string, conversation = 's1') => hearUser(team.lea.local, conversation, words);
+  const preview = async (shown: Draft) => {
+    await approvalsOf(team.lea).preview(shown, 's1');
+    display(team.lea.local, 's1');
+  };
+  const isApproved = async (sent: Draft = draft, conversation = 's1') => (await approvalsOf(team.lea).request(sent, conversation)).isApproved;
+
+  it('Given a shown draft, When she approves in her next message, Then it is approved once', async () => {
+    await preview(draft);
+    expect(say('מאשרת!')).toBe(true);
+    expect(await isApproved()).toBe(true);
+    expect(approvalsOf(team.lea).take(draft)).toEqual(['URACHEL']);
+    expect(await isApproved()).toBe(false);
+  });
+
+  it('Given a draft that was only prepared, or that a subagent prepared unseen, Then it is neither sent nor approved', async () => {
+    await approvalsOf(team.lea).preview(draft, 's1');
+    expect(() => approvalsOf(team.lea).take(draft)).toThrow('Nothing was sent');
+    expect(say('מאשרת')).toBe(false);
+    expect(await isApproved()).toBe(false);
+  });
+
+  it.each([['another text', { ...draft, text: 'אחר' }], ['other recipients', { ...draft, to: ['all'] }], ['another kind', { ...draft, kind: 'task' }]] as [string, Draft][])(
+    'Given an approval in words, When %s is sent, Then it does not count', async (_, changed) => {
+      await preview(draft);
+      say('מאשרת');
+      expect(await isApproved(changed)).toBe(false);
+    });
+
+  it('Given nothing was approved, or something else was said, shown or approved elsewhere, Then it is not approved', async () => {
+    expect(say('מאשרת')).toBe(false);
+    expect(await isApproved()).toBe(false);
+    await preview(draft);
+    expect(await isApproved()).toBe(false);
+    await preview(draft);
+    say('רגע');
+    say('מאשרת');
+    expect(await isApproved()).toBe(false);
+    await preview(draft);
+    say('מאשרת', 's2');
+    expect(await isApproved()).toBe(false);
+    await preview(draft);
+    say('מאשרת');
+    await preview({ ...draft, text: 'אחר' });
+    expect(await isApproved()).toBe(false);
+  });
+
+  it('Given a draft shown long ago, When she approves in words, Then it does not count', async () => {
+    await preview(draft);
+    vi.useFakeTimers({ now: Date.now() + 31 * 60_000, toFake: ['Date'] });
+    expect(say('מאשרת')).toBe(false);
   });
 });

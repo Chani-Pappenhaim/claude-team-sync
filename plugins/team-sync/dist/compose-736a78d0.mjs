@@ -6040,26 +6040,33 @@ const newestFirst = (files) => files.map((file) => ({
 	file,
 	time: fs.statSync(file).mtimeMs
 })).sort((a, b) => b.time - a.time).map(({ file }) => file);
-/** Places where the Claude app and the command line version keep their program. */
+/** Editors that take extensions from the same shop or a similar one. */
+const EDITORS = "{.vscode,.vscode-insiders,.vscode-oss,.cursor,.windsurf,.antigravity}";
+/** Places where the Claude app, the extensions for editors and the terminal version keep their program. */
 function claudePrograms() {
 	const local = process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local");
 	const roaming = process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
 	const find = (folder, pattern) => fs.globSync(pattern, { cwd: folder }).map((f) => path.join(folder, f));
-	return [
-		...process.env.CLAUDE_CODE_EXECPATH ? [process.env.CLAUDE_CODE_EXECPATH] : [],
-		...newestFirst([
-			...find(local, "Claude-Data/*/claude-code/**/claude.exe"),
-			...find(local, "Packages/Claude_*/LocalCache/Roaming/Claude/claude-code/**/claude.exe"),
-			...find(roaming, "Claude/claude-code/**/claude.exe")
-		]),
-		...find(os.homedir(), ".local/bin/claude.exe")
-	];
+	return [...process.env.CLAUDE_CODE_EXECPATH ? [process.env.CLAUDE_CODE_EXECPATH] : [], ...newestFirst([
+		...find(local, "Claude-Data/*/claude-code/**/claude.exe"),
+		...find(local, "Packages/Claude_*/LocalCache/Roaming/Claude/claude-code/**/claude.exe"),
+		...find(roaming, "Claude/claude-code/**/claude.exe"),
+		...find(os.homedir(), `${EDITORS}/extensions/anthropic.claude-code-*/resources/native-binary/claude.exe`),
+		...find(os.homedir(), ".local/bin/claude.exe"),
+		...find(roaming, "npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe"),
+		...find(local, "Microsoft/WinGet/Packages/Anthropic.ClaudeCode*/claude.exe")
+	])];
 }
 /** Whether the first version is at least as new as the second one. */
 function isAtLeast(version, wanted) {
 	const [a, b] = [version, wanted].map((v) => v.split(".").map(Number));
-	const at = b.findIndex((part, index) => part !== a[index]);
-	return at === -1 || (a[at] ?? 0) > b[at];
+	const at = [
+		0,
+		1,
+		2,
+		3
+	].find((index) => (a[index] ?? 0) !== (b[index] ?? 0));
+	return at === void 0 || (a[at] ?? 0) > (b[at] ?? 0);
 }
 var ClaudeInstaller = class {
 	parts;
@@ -6378,6 +6385,9 @@ const REASONS = {
 	not_in_channel: "You are not part of this Slack channel.",
 	is_archived: "This Slack channel is closed (archived).",
 	cant_delete_message: "Slack lets only the author or a workspace admin delete this message.",
+	cant_update_message: "Slack lets only the author edit this message.",
+	edit_window_closed: "This Slack workspace no longer allows editing this message, because too much time has passed. Offer to send a new message instead.",
+	msg_too_long: "The text is too long for Slack.",
 	restricted_action: "The settings of this Slack workspace do not allow you to do this. Ask a workspace admin.",
 	cant_kick_from_channel: "Slack does not allow removing this person from the channel.",
 	storage_limit_reached: "This Slack workspace has no room for more files.",
@@ -6568,6 +6578,7 @@ const message = object({
 	reply_count: number().optional(),
 	latest_reply: string().optional(),
 	files: array(file).optional(),
+	edited: object({ ts: string() }).optional(),
 	metadata: object({
 		event_type: string(),
 		event_payload: unknown()
@@ -6608,7 +6619,8 @@ function toEntry(raw) {
 		details: details ?? null,
 		threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
 		thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ""}:files` : null,
-		files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? "")).map(toFile)
+		files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? "")).map(toFile),
+		...raw.edited && { editedAt: raw.edited.ts }
 	};
 }
 const toEntries = (raw) => raw.map(toEntry).filter((e) => e !== null);
@@ -6763,6 +6775,16 @@ var SlackChat = class {
 		const bytes = await downloadFile(this.parts.site, url, await this.parts.session.token(), MAX_FILE_BYTES);
 		if (size > 0 && bytes.length !== size) throw new UserError("Something else came instead of the file. The content filter may block it. The user can try to open it in Slack.");
 		return bytes;
+	}
+	/** What the plugin recorded beside the text stays as it was. */
+	async edit(conversation, ts, text) {
+		const answer = await this.call("chat.update", {
+			channel: conversation,
+			ts,
+			text: toSlackText(text)
+		});
+		const { message: updated } = object({ message: object({ edited: object({ ts: string() }).optional() }).optional() }).parse(answer);
+		return updated?.edited?.ts ?? `${Math.floor(Date.now() / 1e3)}.000000`;
 	}
 	async remove(conversation, ts) {
 		await this.call("chat.delete", {
@@ -7176,8 +7198,95 @@ const windowsVault = {
 	protect: async (text) => run("Protect", Buffer.from(text, "utf8").toString("base64")),
 	reveal: async (sealed) => Buffer.from(await run("Unprotect", sealed), "base64").toString("utf8")
 };
+// src/core/consent.ts
+const APPROVING = [
+	"מאשרת",
+	"מאשר",
+	"מאושר",
+	"מאושרת",
+	"מסכימה",
+	"מסכים",
+	"כן",
+	"בסדר",
+	"אוקיי",
+	"אוקי",
+	"סבבה",
+	"לשלוח",
+	"שלחי",
+	"שלח",
+	"תשלחי",
+	"תשלח",
+	"yes",
+	"ok",
+	"okay",
+	"approve",
+	"approved",
+	"agreed",
+	"send"
+];
+const NEUTRAL = [
+	"אני",
+	"את",
+	"זה",
+	"אותו",
+	"אותה",
+	"ההודעה",
+	"הקובץ",
+	"עכשיו",
+	"בבקשה",
+	"תודה",
+	"מצוין",
+	"יופי",
+	"מעולה",
+	"i",
+	"it",
+	"the",
+	"message",
+	"now",
+	"please",
+	"thanks"
+];
+/** "Send thanks" asks for another text. */
+const SENDING_THANKS = /(?:לשלוח|ת?שלחי?|send)\s+(?:תודה|thanks)/i;
+/**
+* Whether a whole message says nothing but "I approve".
+* A condition, a question, a correction or any unknown word means that it does not.
+*/
+function isApproval(message) {
+	if (message.length > 60 || /[?؟]/.test(message) || SENDING_THANKS.test(message)) return false;
+	const words = message.toLowerCase().split(/[\s,.!:;\-–—\p{Extended_Pictographic}\p{Cf}\ufe0f]+/u).filter(Boolean);
+	return words.some((w) => APPROVING.includes(w)) && words.every((w) => APPROVING.includes(w) || NEUTRAL.includes(w));
+}
 // src/app/approvals.ts
+const SHOWN_BEFORE = 120;
 const VALID_MS = 864e5;
+const WORDS_VALID_MS = 18e5;
+const previewOf = (conversation) => `previews/${encodeURIComponent(conversation)}`;
+/** Gives the draft that is about to be displayed to the user. Only a displayed draft can be approved in words. */
+function display(local, conversation) {
+	const preview = local.read(previewOf(conversation));
+	if (!preview) return null;
+	local.write(previewOf(conversation), {
+		...preview,
+		isDisplayed: true
+	});
+	return preview.description;
+}
+/**
+* Takes in what the user wrote. Her approval counts only for what was shown last, and only in her very next message.
+* Returns whether it approved something.
+*/
+function hearUser(local, conversation, message) {
+	const preview = local.read(previewOf(conversation));
+	if (!preview) return false;
+	const isApproved = preview.isDisplayed && !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
+	if (isApproved) local.write(previewOf(conversation), {
+		...preview,
+		isApproved
+	});
+	else local.remove(previewOf(conversation));
+	return isApproved;
+}
 const KINDS = {
 	message: "הודעה",
 	question: "שאלה",
@@ -7194,24 +7303,84 @@ var Approvals = class {
 	}
 	/** Describes the exact text and recipients for the user to approve, and remembers that they were shown. */
 	async show(draft) {
-		const { local, project, roster, messenger } = this.parts;
-		const to = draft.replyTo ? await messenger.audienceOf(draft.replyTo) : await messenger.recipients(draft.to);
-		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
-		const isPublic = to.includes("all");
-		const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
+		const { to, description } = await this.describe(draft);
+		this.remember(draft, to);
+		return description;
+	}
+	remember(draft, to) {
+		const { local } = this.parts;
 		local.write(this.nameOf(draft), {
 			to,
 			at: Date.now()
 		});
 		local.prune("approvals");
+	}
+	async describe(draft) {
+		const { project, roster, messenger } = this.parts;
+		const before = draft.edits ? await messenger.editable(draft.edits) : null;
+		const existing = draft.replyTo ?? draft.edits;
+		const to = existing ? await messenger.audienceOf(existing) : await messenger.recipients(draft.to);
+		const nameOf = (id) => roster.known().find((m) => m.id === id)?.name ?? id;
+		const isPublic = to.includes("all");
+		const audience = isPublic ? `כל הצוות: ${roster.known().map((m) => m.name).join(", ")}` : `${to.map(nameOf).join(", ")} (ערוץ פרטי, רק לכן)`;
 		const newChannel = !isPublic && draft.channelName ? [`שם הערוץ, אם ייפתח חדש: ${draft.channelName}`] : [];
-		return [
-			`לשלוח ל-Slack? פרויקט ${project.name}`,
-			`אל: ${audience}`,
-			...newChannel,
-			draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
-			`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
-		].join("\n");
+		if (before !== null) {
+			const start = before.replace(/\s+/g, " ").slice(0, SHOWN_BEFORE);
+			return {
+				to,
+				description: [
+					`לערוך הודעה שנשלחה ב-Slack? פרויקט ${project.name}`,
+					`אל: ${audience}`,
+					`היה: ${start}${before.length > SHOWN_BEFORE ? "…" : ""}`,
+					`נוסח חדש: ${cleanText(draft.text)}`
+				].join("\n")
+			};
+		}
+		return {
+			to,
+			description: [
+				`לשלוח ל-Slack? פרויקט ${project.name}`,
+				`אל: ${audience}`,
+				...newChannel,
+				draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
+				`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
+			].join("\n")
+		};
+	}
+	/** Prepares a draft that the user can approve in words. This alone never lets anything be sent. */
+	async preview(draft, conversation) {
+		const { local } = this.parts;
+		const { to, description } = await this.describe(draft);
+		local.write(previewOf(conversation), {
+			proof: this.proofOf(draft, to, description),
+			description,
+			at: Date.now(),
+			isDisplayed: false,
+			isApproved: false
+		});
+		local.prune("previews");
+		return description;
+	}
+	/** Describes a draft that is about to be sent, and tells whether the user already approved exactly this in words. Each approval counts once. */
+	async request(draft, conversation) {
+		const { local } = this.parts;
+		const { to, description } = await this.describe(draft);
+		this.remember(draft, to);
+		return {
+			description,
+			isApproved: await local.exclusive(`approving-${encodeURIComponent(conversation)}`, async () => {
+				const preview = local.read(previewOf(conversation));
+				local.remove(previewOf(conversation));
+				return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, to, description);
+			})
+		};
+	}
+	proofOf(draft, to, description) {
+		return JSON.stringify([
+			this.nameOf(draft),
+			to,
+			description
+		]);
 	}
 	/** Returns the recipients that were shown. Refuses anything that was not shown first. */
 	take(draft) {
@@ -7221,7 +7390,7 @@ var Approvals = class {
 		if (!shown || Date.now() - shown.at > VALID_MS) throw new UserError("Nothing was sent, because the user was not asked to approve exactly this content and these recipients. Ask the user to open a new conversation and try again.");
 		return shown.to;
 	}
-	nameOf({ kind, text, to, replyTo, files, channelName }) {
+	nameOf({ kind, text, to, replyTo, edits, files, channelName }) {
 		const content = JSON.stringify([
 			this.parts.project.id,
 			kind,
@@ -7233,7 +7402,8 @@ var Approvals = class {
 				f.name,
 				f.fingerprint
 			]),
-			...channelName ? [{ channelName }] : []
+			...channelName ? [{ channelName }] : [],
+			...edits ? [{ edits }] : []
 		]);
 		return `approvals/${createHash("sha256").update(content).digest("hex")}`;
 	}
@@ -7243,6 +7413,10 @@ var Approvals = class {
 const scopeOf = (settings, project) => `${settings.workspace}-${encodeURIComponent(project.id)}`;
 // src/app/inbox.ts
 const RECENT_STATUS_MS = 6048e5;
+/** An older change is not news. */
+const RECENT_EDIT_MS = 864e5;
+/** A message counts again after its text changed. */
+const editOf = ({ id, editedAt }) => editedAt !== null && Date.now() - Date.parse(editedAt) < RECENT_EDIT_MS ? `${id}/${editedAt}` : null;
 /** Remembers what each conversation has already been shown. */
 var Inbox = class {
 	messenger;
@@ -7255,15 +7429,16 @@ var Inbox = class {
 		this.user = settings.user;
 		this.folder = `shown/${scopeOf(settings, project)}`;
 	}
-	/** Returns teammates' messages this conversation has not been shown yet, and marks them as shown. */
+	/** Returns teammates' messages this conversation has not been shown yet, or that changed since, and marks them as shown. */
 	take(sessionId) {
 		const messages = this.messenger.messages();
 		const name = `${this.folder}/${encodeURIComponent(sessionId)}`;
 		const own = this.local.read(name)?.ids;
 		const before = own ? new Set(own) : this.shown();
-		const fresh = messages.filter((m) => !before?.has(m.id));
+		const isKnown = (key) => key === null || !!before?.has(key);
+		const fresh = messages.filter((m) => !isKnown(m.id) || !isKnown(editOf(m)));
 		if (!own || fresh.length > 0) {
-			this.local.write(name, { ids: [...before ?? [], ...fresh.map((m) => m.id)].slice(-2e3) });
+			this.local.write(name, { ids: [...before ?? [], ...fresh.flatMap((m) => [m.id, editOf(m)]).filter((key) => key !== null)].slice(-2e3) });
 			this.local.prune(this.folder);
 		}
 		const fromOthers = fresh.filter((m) => m.author !== this.user);
@@ -7548,16 +7723,21 @@ var Conversations = class {
 		});
 	}
 	drop(conversation, ts) {
+		this.change(conversation, (entries) => entries.filter((e) => e.ts !== ts));
+	}
+	replace(conversation, entry) {
+		this.change(conversation, (entries) => entries.map((e) => e.ts === entry.ts ? entry : e));
+	}
+	change(conversation, changed) {
 		const saved = this.saved(conversation);
 		if (!saved) return;
-		const without = (entries) => entries.filter((e) => e.ts !== ts);
 		const threads = Object.fromEntries(Object.entries(saved.threads).map(([root, t]) => [root, {
 			...t,
-			answers: without(t.answers)
+			answers: changed(t.answers)
 		}]));
 		this.context.local.write(this.file(conversation), {
 			...saved,
-			entries: without(saved.entries),
+			entries: changed(saved.entries),
 			threads
 		});
 	}
@@ -7670,10 +7850,7 @@ var Messenger = class {
 	/** Answers where the original was written: privately when it was private, and to everyone otherwise. */
 	async reply(id, text) {
 		const { conversation, people, entry } = await this.find(id);
-		if (people && (await this.context.chat.memberIds(conversation)).sort().join() !== people.join()) {
-			await this.sync();
-			throw new UserError("Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.");
-		}
+		await this.checkPeople(conversation, people);
 		const thread = {
 			threadTs: entry.threadTs ?? entry.ts,
 			replyTo: id
@@ -7682,6 +7859,35 @@ var Messenger = class {
 			id: conversation,
 			people
 		}, this.check(text), thread);
+	}
+	/** The current text of the person's own message, if it can be edited. */
+	async editable(id) {
+		const located = await this.find(id);
+		const { entry } = located;
+		if (entry.author !== this.context.settings.user) throw new UserError("Only the author can edit a message. This one was written by someone else.");
+		if (entry.details?.kind === "status") throw new UserError("A status is changed with set_status.");
+		if (entry.files?.length) throw new UserError("A message with files cannot be edited here. The user can edit it in Slack, or delete it and send it again.");
+		return this.describe(located, this.context.roster.known()).text;
+	}
+	/** Changes the text of the person's own message. Its kind and recipients stay. */
+	async edit(id, rawText) {
+		await this.editable(id);
+		const located = await this.find(id);
+		const { conversation, people, entry } = located;
+		const { chat, project, roster } = this.context;
+		await this.checkPeople(conversation, people);
+		const { details } = entry;
+		const text = details?.project === project.id ? addLabel(this.check(rawText), details.kind, people && project.name) : this.check(rawText);
+		const changed = {
+			...entry,
+			text,
+			editedAt: await chat.edit(conversation, entry.ts, text)
+		};
+		this.conversations.replace(conversation, changed);
+		return this.describe({
+			...located,
+			entry: changed
+		}, roster.known());
 	}
 	/** An empty text clears the status. */
 	async setStatus(rawText) {
@@ -7722,6 +7928,12 @@ var Messenger = class {
 		const found = known();
 		if (!found) throw new UserError(`There is no message ${id} in this project.`);
 		return found;
+	}
+	/** Refuses to write in a private channel that other people joined or left since the user was shown who is there. */
+	async checkPeople(conversation, people) {
+		if (!people || (await this.context.chat.memberIds(conversation)).sort().join() === people.join()) return;
+		await this.sync();
+		throw new UserError("Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.");
 	}
 	check(rawText) {
 		const text = cleanText(rawText);
@@ -7773,6 +7985,7 @@ var Messenger = class {
 			to: people ? people.filter((id) => id !== entry.author) : ["all"],
 			replyTo,
 			sentAt: (/* @__PURE__ */ new Date(secondsOf(entry.ts) * 1e3)).toISOString(),
+			editedAt: entry.editedAt ? (/* @__PURE__ */ new Date(Number(entry.editedAt) * 1e3)).toISOString() : null,
 			text,
 			isPrivate: people !== null,
 			tagged,
@@ -8087,4 +8300,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, display, downloads, escape, folderKey, hearUser, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

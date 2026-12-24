@@ -20,6 +20,7 @@ export const sendingTools = {
     ({ to, paths, text, channel_name }) => ({ kind: 'message', text, to, files: paths.map(readAttachment), channelName: chosenChannelName(channel_name) }),
   ),
   reply: sending(z.object({ id: z.string().describe('The id of the message'), text }), ({ id, text }) => ({ kind: 'answer', text, to: [], replyTo: id })),
+  edit_message: sending(z.object({ id: z.string().describe('The id of the user\'s own message'), text }), ({ id, text }) => ({ kind: 'message', text, to: [], edits: id })),
   set_status: sending(z.object({ text }), ({ text }) => ({ kind: 'status', text, to: [EVERYONE] })),
   assign_task: sending(z.object({ to: recipients, text, channel_name }), ({ to, text, channel_name }) => ({ kind: 'task', text, to, channelName: chosenChannelName(channel_name) })),
   pin_notice: sending(z.object({ text }), ({ text }) => ({ kind: 'notice', text, to: [EVERYONE] })),

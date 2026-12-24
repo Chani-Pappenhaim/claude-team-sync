@@ -51,6 +51,7 @@ async function sendApproved(tool: SendingTool, input: unknown) {
     await messenger.setStatus(draft.text);
     return { status: draft.text || null };
   }
+  if (draft.edits) return describeMessage(await messenger.edit(draft.edits, draft.text), roster.known());
   const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text, draft.channelName);
   return describeMessage(sent, roster.known());
 }
@@ -133,11 +134,32 @@ export function registerTools(server: McpServer): void {
       }),
   );
 
+  server.registerTool(
+    'preview',
+    {
+      description: 'Show a draft before sending it, so that the user can approve it in words. Sends nothing. Use it before every sending tool, unless the user prefers to approve in a window.',
+      inputSchema: z.object({
+        tool: z.enum(Object.keys(sendingTools) as [SendingTool, ...SendingTool[]]).describe('The tool that will send it'),
+        input: z.record(z.string(), z.unknown()).describe('Exactly the input that this tool will get'),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    ({ tool, input }) =>
+      answer(async () => {
+        const { approvals } = await channel();
+        const { id } = currentConversation();
+        if (!id) throw new UserError('Call the sending tool itself. The user will approve in a window.');
+        const draft = await approvals.preview(sendingTools[tool].draft(input), id);
+        return { draft, next: 'Show the user this draft word for word, ask whether to send it, and end your turn. When she approves in her next message, call the tool with the same input.' };
+      }),
+  );
+
   const send = (tool: SendingTool, description: string) =>
-    server.registerTool(tool, { description: `${description} The user is asked to approve the exact text and recipients.`, inputSchema: sendingTools[tool].inputSchema }, (input: unknown) => answer(() => sendApproved(tool, input)));
+    server.registerTool(tool, { description: `${description} Call preview first. Without an approval in words, a window asks the user to approve the exact text and recipients.`, inputSchema: sendingTools[tool].inputSchema }, (input: unknown) => answer(() => sendApproved(tool, input)));
   send('send_message', 'Send an update or a question to one teammate, several, or everyone.');
   send('send_file', 'Send files from this computer to one teammate, several, or everyone, with an optional text. Only files the user asked to send.');
   send('reply', 'Answer a message. A private message is answered privately.');
+  send('edit_message', "Replace the text of a message that the user herself sent. Its recipients stay. To find its id, call read_messages.");
   send('set_status', 'Tell the team what the user is working on in this project. An empty text clears it.');
   send('assign_task', 'Assign a task to teammates. Team lead only.');
   send('pin_notice', 'Pin a notice that every new conversation in this project shows. Team lead only.');
