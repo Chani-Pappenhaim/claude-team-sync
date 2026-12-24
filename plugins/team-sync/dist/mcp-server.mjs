@@ -19776,14 +19776,17 @@ function registerTools(server) {
 			workspace
 		})
 	}, ({ project: wanted, workspace }) => answer(async () => {
-		const mine = (await Promise.all((await chosenWorkspaces(workspace)).map(async (settings) => projectsIn(await openChat(settings).myChannels()).map((project) => ({
+		const chosen = await chosenWorkspaces(workspace);
+		const answers = await Promise.allSettled(chosen.map((settings) => openChat(settings).myChannels()));
+		const mine = answers.flatMap((a, i) => a.status === "fulfilled" ? projectsIn(a.value).map((project) => ({
 			project,
-			settings
-		}))))).flat();
+			settings: chosen[i]
+		})) : []);
+		const problems = answers.flatMap((a, i) => a.status === "rejected" ? [` ${chosen[i].workspaceName} could not be searched: ${a.reason instanceof UserError ? a.reason.message : "unexpected problem"}`] : []);
 		const found = mine.filter(({ project }) => isNamed(wanted)(project.name));
 		if (found.length > 1) throw new UserError(`Several workspaces have a project called "${wanted}". Ask the user which one: ${namesOf(found.map((f) => f.settings))}.`);
 		const [match] = found;
-		if (!match) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((m) => m.project.name).join(", ") || "none yet"}.`);
+		if (!match) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((m) => m.project.name).join(", ") || "none yet"}.${problems.join("")}`);
 		links.connect({
 			...match.project,
 			workspace: match.settings.workspace
