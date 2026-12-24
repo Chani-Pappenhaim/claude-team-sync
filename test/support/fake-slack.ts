@@ -18,6 +18,7 @@ export class FakeSlack {
     { id: 'UBOT', name: 'helper', is_bot: true, profile: { real_name: 'Helper' } },
     { id: 'UGONE', name: 'gone', deleted: true, profile: { real_name: 'עזבה' } },
   ] as { id: string; name: string; is_bot?: boolean; deleted?: boolean; profile: { display_name?: string; real_name?: string } }[];
+  workspace = { id: 'T1', name: 'הצוות שלנו' };
   conversations: Conversation[] = [];
   admins = new Set<string>();
   calls: { method: string; params: Params; user: string }[] = [];
@@ -149,7 +150,7 @@ export class FakeSlack {
         if (challenge !== code.challenge || p.redirect_uri !== code.redirect) this.refuse('invalid_code');
         return { authed_user: { ...this.issueTokens(code.user), scope: code.scope } };
       }
-      case 'auth.test': return { user_id: user, team_id: 'T1', team: 'הצוות שלנו' };
+      case 'auth.test': return { user_id: user, team_id: this.workspace.id, team: this.workspace.name };
       case 'auth.revoke': return { revoked: this.tokens.delete(token) };
       case 'users.info': return { user: person(p.user!) };
       case 'users.list': {

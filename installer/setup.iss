@@ -7,6 +7,9 @@
   #define Id "7C0B5A52-3E0B-4B57-9C43-6E1D1F0A9B21"
   #define Output "TeamSync-Setup"
 #endif
+#ifndef Protocol
+  #define Protocol "team-sync"
+#endif
 #define Panel "{app}\plugins\team-sync\dist\panel.mjs"
 
 [Setup]
@@ -52,6 +55,12 @@ Source: "team.ico"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userdesktop}\{#Title}"; Filename: "{code:NodeProgram}"; Parameters: """{#Panel}"""; IconFilename: "{app}\team.ico"; Flags: runminimized
 Name: "{userprograms}\{#Title}"; Filename: "{code:NodeProgram}"; Parameters: """{#Panel}"""; IconFilename: "{app}\team.ico"; Flags: runminimized
+
+; Lets the invitation page open the window.
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\{#Protocol}"; ValueType: string; ValueData: "URL:{#Title}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\{#Protocol}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#Protocol}\shell\open\command"; ValueType: string; ValueData: """{code:NodeProgram}"" ""{#Panel}"" --invitation ""%1"""
 
 [Run]
 Filename: "{code:NodeProgram}"; Parameters: """{#Panel}"" --restart"; Description: "פתיחת החלון והתחברות ל-Slack"; Flags: postinstall nowait runhidden skipifsilent

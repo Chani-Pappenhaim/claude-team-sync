@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /** What the person finds once she is connected. */
 export interface Welcome {
   name: string;
@@ -52,12 +54,22 @@ const STYLE = `
   summary { cursor: pointer; }
   details { margin-top: 8px; }
   a { color: var(--main); }
-  main:has(.home) { max-width: 860px; display: flex; flex-direction: column; }
-  .top { order: -1; display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; color: var(--soft); font-size: 15px; }
+  html:has(.tabs) { scrollbar-gutter: stable; }
+  body:has(.tabs) { place-items: start center; }
+  main:has(.tabs) { max-width: 860px; display: flex; flex-direction: column; }
+  .top { order: -2; min-height: 48px; display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; color: var(--soft); font-size: 15px; }
   .leave { position: relative; margin: 0; flex: none; }
   .leave summary { list-style: none; }
   .leave summary::-webkit-details-marker, .project summary::-webkit-details-marker { display: none; }
   .leave > div { position: absolute; z-index: 1; top: calc(100% + 6px); inset-inline-end: 0; width: 260px; padding: 16px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  .tabs { order: -1; display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 24px; border-bottom: 1px solid var(--line); }
+  .tabs a { padding: 10px 16px; margin-bottom: -1px; border-bottom: 3px solid transparent; color: var(--soft); text-decoration: none; }
+  .tabs a:hover { color: var(--text); }
+  .tabs a[aria-current] { border-color: var(--main); color: var(--text); font-weight: 600; }
+  .tabs a:focus-visible { outline: 3px solid var(--main); outline-offset: -3px; }
+  .steps { margin: 0 0 16px; padding-inline-start: 22px; }
+  .steps li { margin-bottom: 16px; }
+  .steps .quiet { margin-top: 8px; }
   .home { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 28px; margin-top: 12px; }
   .home aside { position: sticky; top: 24px; align-self: start; padding: 20px; background: var(--page); border: 1px solid var(--line); border-radius: 12px; }
   .home aside h2 { margin: 0 0 12px; }
@@ -73,6 +85,16 @@ const STYLE = `
   .project .actions { margin: 0; padding: 0 18px 18px; }
   @media (max-width: 720px) { .home { grid-template-columns: minmax(0, 1fr); } .home aside { position: static; } }
   .say { display: block; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); }`;
+
+const COPY = `const link = document.getElementById('link');
+document.getElementById('copy').addEventListener('click', async () => {
+  link.select();
+  const isCopied = await navigator.clipboard.writeText(link.value).then(() => true, () => false);
+  document.getElementById('copied').textContent = isCopied ? 'הקישור הועתק.' : 'הקישור מסומן. להעתקה לוחצים Ctrl+C.';
+});`;
+/** The only script in the window. The fingerprint lets browsers run it and nothing else. */
+export const COPY_SCRIPT = `<script>${COPY}</script>`;
+export const COPY_FINGERPRINT = `sha256-${createHash('sha256').update(COPY).digest('base64')}`;
 
 export const page = (title: string, content: string, heading = title, head = '') => `<!doctype html>
 <html lang="he" dir="rtl">

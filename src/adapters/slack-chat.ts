@@ -71,7 +71,7 @@ const toEntries = (raw: SlackMessage[]) => raw.map(toEntry).filter((e): e is Cha
 
 /** Carries the team's messages through Slack, always as the signed-in person herself. */
 export class SlackChat implements TeamChat {
-  private readonly parts: { session: Pick<SlackSession, 'token'>; local: LocalStore; site: string; timeoutMs?: number };
+  private readonly parts: { session: Pick<SlackSession, 'token'>; local: LocalStore; site: string; workspace: string; timeoutMs?: number };
 
   constructor(parts: SlackChat['parts']) {
     this.parts = parts;
@@ -169,8 +169,8 @@ export class SlackChat implements TeamChat {
   }
 
   private async call(method: string, params: Record<string, string> = {}): Promise<unknown> {
-    const { session, local, site, timeoutMs } = this.parts;
-    const pauseName = `pauses/${method}`;
+    const { session, local, site, workspace, timeoutMs } = this.parts;
+    const pauseName = `pauses/${workspace}-${method}`;
     const pausedFor = (local.read<number>(pauseName) ?? 0) - Date.now();
     if (pausedFor > 0) throw new RateLimitError(pausedFor);
     const send = (token: string) => callSlack({ site, method, params, token, ...(timeoutMs && { timeoutMs }) });

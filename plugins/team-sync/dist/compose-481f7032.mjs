@@ -6190,19 +6190,42 @@ var FileStore = class FileStore {
 		return target;
 	}
 };
+// slack/app-manifest.json
+var app_manifest_default = {
+	display_information: {
+		"name": "Team Sync",
+		"description": "Keeps teammates in sync while they work with Claude Code."
+	},
+	oauth_config: {
+		"redirect_urls": ["http://localhost:41789/slack"],
+		"scopes": { "user": [
+			"chat:write",
+			"groups:read",
+			"groups:write",
+			"groups:history",
+			"users:read"
+		] },
+		"pkce_enabled": true
+	},
+	settings: {
+		"org_deploy_enabled": false,
+		"socket_mode_enabled": false,
+		"token_rotation_enabled": true
+	}
+};
 // src/adapters/slack-app.ts
-/** The team's Slack app. This identifier is public by design and is not a secret. */
+/** The Slack app of the first workspace. This identifier is public by design and is not a secret. */
 const CLIENT_ID = "12894674054374.12991973303617";
-/** Must match the return address and the permissions in slack/app-manifest.json. */
+/** Must match the return address in slack/app-manifest.json. */
 const RETURN_PORT = 41789;
 const RETURN_PATH = "/slack";
-const SCOPES = [
-	"chat:write",
-	"groups:read",
-	"groups:write",
-	"groups:history",
-	"users:read"
-];
+const SCOPES = app_manifest_default.oauth_config.scopes.user;
+const isClientId = (text) => /^\d{5,20}\.\d{5,20}$/.test(text);
+/** Slack's page for creating the same app in another workspace, already filled in. */
+const NEW_APP_PAGE = `https://api.slack.com/apps?${new URLSearchParams({
+	new_app: "1",
+	manifest_json: JSON.stringify(app_manifest_default)
+})}`;
 // src/adapters/certificates.ts
 let isReady = false;
 /** Accepts certificates installed in the operating system, as content filters need. */
@@ -6531,8 +6554,8 @@ var SlackChat = class {
 		}
 	}
 	async call(method, params = {}) {
-		const { session, local, site, timeoutMs } = this.parts;
-		const pauseName = `pauses/${method}`;
+		const { session, local, site, workspace, timeoutMs } = this.parts;
+		const pauseName = `pauses/${workspace}-${method}`;
 		const pausedFor = (local.read(pauseName) ?? 0) - Date.now();
 		if (pausedFor > 0) throw new RateLimitError(pausedFor);
 		const send = (token) => callSlack({
@@ -6552,8 +6575,49 @@ var SlackChat = class {
 		}
 	}
 };
+// src/app/workspaces.ts
+const FOLDER = "workspaces";
+const nameOf = (workspace) => `${FOLDER}/${workspace}`;
+/** Where the protected connection of one workspace is kept. */
+const connectionName = (workspace) => `connections/${workspace}`;
+/** The Slack workspaces that this computer is connected to. */
+var Workspaces = class {
+	local;
+	firstClientId;
+	/** The first client id belongs to the workspace that was saved when only one was possible. */
+	constructor(local, firstClientId) {
+		this.local = local;
+		this.firstClientId = firstClientId;
+	}
+	list() {
+		this.adoptOnlyOne();
+		return this.local.names(FOLDER).map((name) => this.local.read(name)).filter((s) => s !== null).sort((a, b) => a.joinedAt - b.joinedAt);
+	}
+	find(workspace) {
+		return this.list().find((s) => s.workspace === workspace) ?? null;
+	}
+	save(settings) {
+		this.local.write(nameOf(settings.workspace), settings);
+	}
+	remove(workspace) {
+		this.local.remove(nameOf(workspace));
+	}
+	/** Moves the records of a version that knew a single workspace. */
+	adoptOnlyOne() {
+		const only = this.local.read("settings");
+		if (!only) return;
+		const connection = this.local.read("connection");
+		if (connection && !this.local.read(connectionName(only.workspace))) this.local.write(connectionName(only.workspace), connection);
+		this.save({
+			...only,
+			clientId: this.firstClientId,
+			joinedAt: 0
+		});
+		this.local.remove("settings");
+		this.local.remove("connection");
+	}
+};
 // src/adapters/slack-session.ts
-const RECORD = "connection";
 const RENEW_BEFORE_MS = 6e5;
 const connectionSchema = object({
 	clientId: string(),
@@ -6583,18 +6647,18 @@ function connectionFrom(clientId, answer) {
 		scopes: scope.split(",").filter(Boolean)
 	};
 }
-/** The last opened record, so that it is not opened again for every request. */
-let opened = null;
-/** Keeps the user's Slack connection protected on this computer and renews it in time. */
+/** Keeps the user's connection to one Slack workspace protected on this computer and renews it in time. */
 var SlackSession = class {
 	parts;
+	/** The last opened record, so that it is not opened again for every request. */
+	opened = null;
 	constructor(parts) {
 		this.parts = parts;
 	}
 	async save(connection) {
 		const sealed = await this.parts.vault.protect(JSON.stringify(connection));
-		this.parts.local.write(RECORD, { sealed });
-		opened = {
+		this.parts.local.write(this.record, { sealed });
+		this.opened = {
 			sealed,
 			connection
 		};
@@ -6604,7 +6668,7 @@ var SlackSession = class {
 		const isUsable = (c) => c.accessToken !== rejected && c.expiresAt - Date.now() > RENEW_BEFORE_MS;
 		const current = await this.open();
 		if (isUsable(current)) return current.accessToken;
-		return this.parts.local.exclusive("renewing", async () => {
+		return this.parts.local.exclusive(`renewing-${this.parts.workspace}`, async () => {
 			const latest = await this.open();
 			if (isUsable(latest)) return latest.accessToken;
 			const renewed = connectionFrom(latest.clientId, await callSlack({
@@ -6621,17 +6685,20 @@ var SlackSession = class {
 		});
 	}
 	forget() {
-		this.parts.local.remove(RECORD);
-		opened = null;
+		this.parts.local.remove(this.record);
+		this.opened = null;
+	}
+	get record() {
+		return connectionName(this.parts.workspace);
 	}
 	async open() {
-		const record = this.parts.local.read(RECORD);
+		const record = this.parts.local.read(this.record);
 		if (!record) throw new UserError("This computer is not connected to Slack. Run the team-sync setup.");
-		if (opened?.sealed !== record.sealed) opened = {
+		if (this.opened?.sealed !== record.sealed) this.opened = {
 			sealed: record.sealed,
 			connection: connectionSchema.parse(JSON.parse(await this.parts.vault.reveal(record.sealed)))
 		};
-		return opened.connection;
+		return this.opened.connection;
 	}
 };
 // src/adapters/join-pages.ts
@@ -6678,12 +6745,22 @@ const STYLE = `
   summary { cursor: pointer; }
   details { margin-top: 8px; }
   a { color: var(--main); }
-  main:has(.home) { max-width: 860px; display: flex; flex-direction: column; }
-  .top { order: -1; display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; color: var(--soft); font-size: 15px; }
+  html:has(.tabs) { scrollbar-gutter: stable; }
+  body:has(.tabs) { place-items: start center; }
+  main:has(.tabs) { max-width: 860px; display: flex; flex-direction: column; }
+  .top { order: -2; min-height: 48px; display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 20px; color: var(--soft); font-size: 15px; }
   .leave { position: relative; margin: 0; flex: none; }
   .leave summary { list-style: none; }
   .leave summary::-webkit-details-marker, .project summary::-webkit-details-marker { display: none; }
   .leave > div { position: absolute; z-index: 1; top: calc(100% + 6px); inset-inline-end: 0; width: 260px; padding: 16px; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+  .tabs { order: -1; display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 24px; border-bottom: 1px solid var(--line); }
+  .tabs a { padding: 10px 16px; margin-bottom: -1px; border-bottom: 3px solid transparent; color: var(--soft); text-decoration: none; }
+  .tabs a:hover { color: var(--text); }
+  .tabs a[aria-current] { border-color: var(--main); color: var(--text); font-weight: 600; }
+  .tabs a:focus-visible { outline: 3px solid var(--main); outline-offset: -3px; }
+  .steps { margin: 0 0 16px; padding-inline-start: 22px; }
+  .steps li { margin-bottom: 16px; }
+  .steps .quiet { margin-top: 8px; }
   .home { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 28px; margin-top: 12px; }
   .home aside { position: sticky; top: 24px; align-self: start; padding: 20px; background: var(--page); border: 1px solid var(--line); border-radius: 12px; }
   .home aside h2 { margin: 0 0 12px; }
@@ -6699,6 +6776,15 @@ const STYLE = `
   .project .actions { margin: 0; padding: 0 18px 18px; }
   @media (max-width: 720px) { .home { grid-template-columns: minmax(0, 1fr); } .home aside { position: static; } }
   .say { display: block; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); }`;
+const COPY = `const link = document.getElementById('link');
+document.getElementById('copy').addEventListener('click', async () => {
+  link.select();
+  const isCopied = await navigator.clipboard.writeText(link.value).then(() => true, () => false);
+  document.getElementById('copied').textContent = isCopied ? 'הקישור הועתק.' : 'הקישור מסומן. להעתקה לוחצים Ctrl+C.';
+});`;
+/** The only script in the window. The fingerprint lets browsers run it and nothing else. */
+const COPY_SCRIPT = `<script>${COPY}<\/script>`;
+const COPY_FINGERPRINT = `sha256-${createHash("sha256").update(COPY).digest("base64")}`;
 const page = (title, content, heading = title, head = "") => `<!doctype html>
 <html lang="he" dir="rtl">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><style>${STYLE}</style>${head}</head>
@@ -6726,19 +6812,19 @@ const openWindowsBrowser = (address) => void execFile("rundll32", ["url.dll,File
 function show(response, html) {
 	response.writeHead(200, {
 		"content-type": "text/html; charset=utf-8",
-		"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+		"content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src '${COPY_FINGERPRINT}'; frame-ancestors 'none'; base-uri 'none'`,
 		"referrer-policy": "same-origin",
 		"cache-control": "no-store",
 		connection: "close"
 	}).end(html);
 }
 /** Prepares one approval in Slack. No secret of the app is needed. */
-function prepareSignIn(site, port) {
+function prepareSignIn(site, port, clientId) {
 	const redirect = `http://localhost:${port}${RETURN_PATH}`;
 	const verifier = randomBytes(48).toString("base64url");
 	const state = randomBytes(24).toString("base64url");
 	const address = `${site}/oauth/v2/authorize?${new URLSearchParams({
-		client_id: CLIENT_ID,
+		client_id: clientId,
 		scope: "",
 		user_scope: SCOPES.join(","),
 		redirect_uri: redirect,
@@ -6747,11 +6833,11 @@ function prepareSignIn(site, port) {
 		code_challenge_method: "S256"
 	})}`;
 	const exchange = async (code) => {
-		return connectionFrom(CLIENT_ID, await callSlack({
+		return connectionFrom(clientId, await callSlack({
 			site,
 			method: "oauth.v2.access",
 			params: {
-				client_id: CLIENT_ID,
+				client_id: clientId,
 				code,
 				code_verifier: verifier,
 				redirect_uri: redirect,
@@ -6767,8 +6853,8 @@ function prepareSignIn(site, port) {
 }
 /** Guides the person through joining in her own browser. */
 function signInToSlack(options) {
-	const { site, complete, port = RETURN_PORT, waitMs = 24e4, openBrowser = openWindowsBrowser } = options;
-	const { address, state, exchange } = prepareSignIn(site, port);
+	const { site, clientId, complete, port = RETURN_PORT, waitMs = 24e4, openBrowser = openWindowsBrowser } = options;
+	const { address, state, exchange } = prepareSignIn(site, port, clientId);
 	const finish = async (code) => complete(await exchange(code));
 	return new Promise((resolve, reject) => {
 		let isAnswered = false;
@@ -6950,6 +7036,9 @@ const NOTHING = {
 	folders: [],
 	claudeProjects: []
 };
+const RECORD = "connected";
+/** Where earlier versions kept the choices, separately for every workspace. */
+const EARLIER = "links";
 const WORKTREE = /[\\/]\.claude[\\/]worktrees[\\/][^\\/]+$/;
 /** Gives every spelling of a folder one form. A work copy that Claude made counts as its original folder. */
 function folderKey(folder) {
@@ -6959,11 +7048,9 @@ function folderKey(folder) {
 /** Remembers, on this computer only, which conversations belong to which shared project. */
 var ConversationLinks = class {
 	local;
-	name;
 	claudeProjectOf;
-	constructor(local, workspace, claudeProjectOf = () => null) {
+	constructor(local, claudeProjectOf = () => null) {
 		this.local = local;
-		this.name = `links/${workspace}`;
 		this.claudeProjectOf = claudeProjectOf;
 	}
 	/** The most specific choice wins: the conversation itself, then its Claude project, then its folder. */
@@ -6983,8 +7070,8 @@ var ConversationLinks = class {
 	projectOfConversation(id) {
 		return this.saved().conversations[id] ?? null;
 	}
-	chosenFor(project) {
-		const of = (links) => Object.keys(links).filter((key) => links[key].id === project.id);
+	chosenFor({ id }) {
+		const of = (links) => Object.keys(links).filter((key) => links[key].id === id);
 		const { conversations, folders, claudeProjects } = this.saved();
 		return {
 			conversations: of(conversations),
@@ -7002,7 +7089,8 @@ var ConversationLinks = class {
 		update(saved.conversations, chosen.conversations, offered.conversations);
 		update(saved.folders, chosen.folders.map(folderKey), offered.folders.map(folderKey));
 		update(saved.claudeProjects, chosen.claudeProjects, offered.claudeProjects);
-		this.local.write(this.name, saved);
+		this.local.write(RECORD, saved);
+		for (const name of this.local.names(EARLIER)) this.local.remove(name);
 	}
 	connect(project, conversation) {
 		this.choose(project, {
@@ -7011,12 +7099,26 @@ var ConversationLinks = class {
 		}, NOTHING);
 	}
 	saved() {
-		return {
+		const none = {
 			conversations: {},
 			folders: {},
-			claudeProjects: {},
-			...this.local.read(this.name)
+			claudeProjects: {}
 		};
+		const saved = this.local.read(RECORD);
+		if (saved) return saved;
+		for (const name of this.local.names(EARLIER)) {
+			const workspace = name.slice(6);
+			const earlier = this.local.read(name) ?? {};
+			for (const kind of [
+				"conversations",
+				"folders",
+				"claudeProjects"
+			]) for (const [key, project] of Object.entries(earlier[kind] ?? {})) none[kind][key] = {
+				...project,
+				workspace
+			};
+		}
+		return none;
 	}
 };
 // src/core/channel.ts
@@ -7521,8 +7623,9 @@ var Roster = class {
 };
 // src/entry/compose.ts
 const LOCAL_TEST_SITE = /^http:\/\/127\.0\.0\.1:\d+$/;
-const SETTINGS = "settings";
 const local = new FileStore();
+const workspaces = new Workspaces(local, CLIENT_ID);
+const links = new ConversationLinks(local, claudeProjectOf);
 const installer = new ClaudeInstaller({
 	plugin: path.resolve(import.meta.dirname, ".."),
 	copy: path.join(defaultFolder(), "app"),
@@ -7530,11 +7633,17 @@ const installer = new ClaudeInstaller({
 });
 const testSite = LOCAL_TEST_SITE.test(process.env.TEAM_SYNC_TEST_SITE ?? "") ? process.env.TEAM_SYNC_TEST_SITE : null;
 const site = testSite ?? "https://slack.com";
-const session = new SlackSession({
-	local,
-	vault: windowsVault,
-	site
-});
+const sessions = /* @__PURE__ */ new Map();
+function sessionOf(workspace) {
+	const session = sessions.get(workspace) ?? new SlackSession({
+		local,
+		vault: windowsVault,
+		site,
+		workspace
+	});
+	sessions.set(workspace, session);
+	return session;
+}
 /** In tests, stands in for a person who presses the button on the join page and approves. */
 async function approveInTest(address) {
 	const page = await (await fetch(address)).text();
@@ -7563,37 +7672,44 @@ function currentConversation() {
 		folder: folder()
 	};
 }
-const linksOf = ({ workspace }) => new ConversationLinks(local, workspace, claudeProjectOf);
-const openChat = (timeoutMs) => new SlackChat({
-	session,
+const openChat = ({ workspace }, timeoutMs) => new SlackChat({
+	session: sessionOf(workspace),
 	local,
 	site,
+	workspace,
 	...timeoutMs && { timeoutMs }
 });
-const readSettings = () => local.read(SETTINGS);
-/** Saves an approved connection and learns who the person is. */
+/** Saves an approved connection and learns which workspace it is for and who the person is there. */
 async function remember(connection, windowsNotifications = false) {
-	await session.save(connection);
-	const chat = openChat();
+	const chat = new SlackChat({
+		session: { token: async () => connection.accessToken },
+		local,
+		site,
+		workspace: "joining"
+	});
 	const { user, workspace, workspaceName } = await chat.whoAmI();
 	const settings = {
 		workspace,
 		workspaceName,
 		user,
 		windowsNotifications,
+		clientId: connection.clientId,
+		joinedAt: workspaces.find(workspace)?.joinedAt ?? Date.now(),
 		name: (await chat.person(user))?.name ?? user,
 		permissions: {
 			asked: SCOPES,
 			given: connection.scopes
 		}
 	};
-	local.write(SETTINGS, settings);
+	await sessionOf(workspace).save(connection);
+	workspaces.save(settings);
 	return settings;
 }
-/** Opens the join page and remembers the connection once the person approves. */
+/** Opens the join page of the first workspace and remembers the connection once the person approves. */
 function joinTeam(windowsNotifications) {
 	return signInToSlack({
 		site,
+		clientId: CLIENT_ID,
 		...testBrowser,
 		complete: async (connection) => {
 			const { name, workspaceName } = await remember(connection, windowsNotifications);
@@ -7608,16 +7724,19 @@ function joinTeam(windowsNotifications) {
 		}
 	});
 }
-/** Ends the connection in Slack and removes it from this computer. */
-async function leaveSlack() {
-	const isEndedInSlack = await openChat().signOut().then(() => true, () => false);
-	session.forget();
-	local.remove(SETTINGS);
-	return { isEndedInSlack };
+/** Ends the connection to one workspace in Slack and removes it from this computer. */
+async function leaveSlack(settings) {
+	const isEndedInSlack = await openChat(settings).signOut().then(() => true, () => false);
+	sessionOf(settings.workspace).forget();
+	workspaces.remove(settings.workspace);
+	return {
+		workspace: settings.workspaceName,
+		isEndedInSlack
+	};
 }
 function openProject(settings, project, timeoutMs) {
 	const context = {
-		chat: openChat(timeoutMs),
+		chat: openChat(settings, timeoutMs),
 		local,
 		settings,
 		project
@@ -7628,6 +7747,7 @@ function openProject(settings, project, timeoutMs) {
 		roster
 	});
 	return {
+		settings,
 		project,
 		roster,
 		messenger,
@@ -7647,12 +7767,13 @@ function openProject(settings, project, timeoutMs) {
 }
 /** Connects the parts for one conversation, or returns null before setup. */
 async function openTeam(conversation, timeoutMs) {
-	const settings = readSettings();
-	if (!settings) return null;
-	const project = linksOf(settings).projectOf(conversation);
+	const all = workspaces.list();
+	if (all.length === 0) return null;
+	const project = links.projectOf(conversation);
+	const settings = all.find((s) => s.workspace === project?.workspace);
 	return {
-		settings,
-		channel: project && openProject(settings, project, timeoutMs)
+		workspaces: all,
+		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, isClientId, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

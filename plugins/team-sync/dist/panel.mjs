@@ -1,10 +1,31 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { ChatError, RETURN_PORT, UserError, addLabel, claudeProjectIn, escape, folderKey, installer, leaveSlack, linksOf, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, readSettings, recordsFolder, remember, show, site, testBrowser } from "./compose-dae31ad5.mjs";
+import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, claudeProjectIn, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-481f7032.mjs";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
+// src/adapters/invitation.ts
+const PAGE = "https://chani-pappenhaim.github.io/claude-team-sync/";
+const MAX_NAME = 80;
+const pathOf = ({ clientId, workspaceName }) => `${clientId}/${encodeURIComponent(workspaceName)}`;
+/** The link to share. Everything after the # stays in the browser and is not sent to the site. */
+const invitationLink = (invitation) => `${PAGE}#${pathOf(invitation)}`;
+/** The address of an invitation inside the window. */
+const invitationPath = (invitation) => `invite/${pathOf(invitation)}`;
+/** Reads the address that the invitation page opens. Any site can open such an address, so anything unusual is refused. */
+function readInvitation(address) {
+	const [, clientId, encoded] = /^team-sync:(?:\/\/)?join\/([\d.]+)\/([^/?#\s"]*)\/?$/.exec(address) ?? [];
+	if (!clientId || encoded === void 0 || !isClientId(clientId)) return null;
+	try {
+		return {
+			clientId,
+			workspaceName: decodeURIComponent(encoded).slice(0, MAX_NAME)
+		};
+	} catch {
+		return null;
+	}
+}
 // src/panel/conversations.ts
 const PART_BYTES = 262144;
 /** Marks of the lines that may name a conversation. */
@@ -108,6 +129,12 @@ async function knownConversations(root = recordsFolder()) {
 	return [...projects.values(), ...[...folders.values()].filter((f) => f.folder !== null || f.conversations.length > 0)];
 }
 // src/panel/pages.ts
+const greeting = (person) => `<span>שלום ${name(person)}</span>`;
+/** One tab for every connected workspace, and one for adding another. */
+function tabs({ root }, workspaces, current) {
+	const tab = (address, label, isCurrent) => `<a href="${escape(address)}"${isCurrent ? " aria-current=\"page\"" : ""}>${label}</a>`;
+	return `<nav class="tabs" aria-label="סביבות Slack">${workspaces.map((s) => tab(`${root}/w/${s.workspace}/`, name(s.workspaceName), s.workspace === current)).join("")}${tab(`${root}/add`, "+ סביבה נוספת", current === null)}</nav>`;
+}
 const inProject = ({ base }, { id }, action = "") => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
 const form = (action, content) => `<form method="post" action="${escape(action)}">${content}</form>`;
 const back = ({ base }) => `<p class="soft"><a class="quiet" href="${base}/">חזרה לפרויקטים</a></p>`;
@@ -115,10 +142,36 @@ const note = (text) => text ? `<p class="note" role="status">${escape(text)}</p>
 const name = (text) => `<bdi>${escape(text)}</bdi>`;
 /** The question is read aloud together with the choices. */
 const people = (question, list, type) => `<fieldset class="people"><legend>${question}</legend>${list.map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === "radio" ? " required" : ""}> <span>${name(p.name)}</span></label>`).join("")}</fieldset>`;
-const startPage = ({ base }, isUpdate) => page(isUpdate ? "יש גרסה חדשה" : "הצטרפות לצוות", `
+const startPage = ({ root }, isUpdate) => page(isUpdate ? "יש גרסה חדשה" : "הצטרפות לצוות", `
   <p>${isUpdate ? "לחיצה אחת מעדכנת את תיאום הצוות בקלוד." : "לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack."}</p>
-  ${form(`${base}/join`, `<button class="button">${isUpdate ? "עדכון" : "הצטרפות"}</button>`)}
-  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack.</p>`);
+  ${form(`${root}/join`, `<button class="button">${isUpdate ? "עדכון" : "הצטרפות"}</button>`)}
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack.</p>
+  ${isUpdate ? "" : "<p class=\"soft\">קיבלת קישור הצטרפות? חוזרים לדף שלו ולוחצים שם שוב \"הצטרפות\".</p>"}`);
+/** What a person sees after pressing an invitation link. */
+const invitePage = ({ root }, { clientId, workspaceName }) => page("הצטרפות לצוות", `
+  <p>הוזמנת לסביבת Slack: <strong>${name(workspaceName || "בלי שם")}</strong></p>
+  ${form(`${root}/join/${clientId}`, "<button class=\"button\">הצטרפות</button>")}
+  <p class="soft">בדף הבא של Slack לוחצים <bdi>Allow</bdi>. מצטרפים רק אם מכירים את מי ששלחה את הקישור.</p>
+  <p class="soft"><a class="quiet" href="${root}/">ביטול</a></p>`);
+/** Guides the first person of another workspace. */
+const addWorkspacePage = (links, workspaces, problem) => page("סביבת Slack נוספת", `<div class="top">${greeting(workspaces[0]?.name ?? "")}</div>${tabs(links, workspaces, null)}${note(problem)}
+  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על קישור ההצטרפות שקיבלת, ולא צריך כלום מכאן.</p>
+  <p>את הראשונה בסביבה? עושים את זה פעם אחת:</p>
+  <ol class="steps">
+    <li>פותחים את Slack, בוחרים את הסביבה ולוחצים <bdi>Next</bdi> ואז <bdi>Create</bdi>. הכול כבר ממולא.<br><a class="quiet" href="${escape(NEW_APP_PAGE)}" target="_blank" rel="noopener">פתיחת Slack</a></li>
+    <li>בדף שנפתח, תחת <bdi>App Credentials</bdi>, מעתיקים את <bdi>Client ID</bdi>.</li>
+    <li>${form(`${links.root}/add`, "<label class=\"field\">מדביקים אותו כאן<input name=\"client\" required autocomplete=\"off\" dir=\"ltr\" inputmode=\"decimal\" placeholder=\"123456789.123456789\"></label><button class=\"button\">חיבור</button>")}</li>
+  </ol>
+  <p class="soft">המזהה הזה אינו סיסמה. את <bdi>Client Secret</bdi> לא מעתיקים ולא שולחים לאף אחת.</p>`);
+/** The link that lets others join this workspace with one press. */
+const invitationPage = (links, { clientId, workspaceName }) => page("קישור הצטרפות", `
+  <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות".</p>
+  <label class="field">הקישור<input id="link" readonly dir="ltr" value="${escape(invitationLink({
+	clientId,
+	workspaceName
+}))}"></label>
+  <button class="button" id="copy" type="button">העתקת הקישור</button><p class="soft" id="copied" role="status"></p>
+  <p class="soft">אחרי שהצטרפו, מצרפים אותן לפרויקט בכפתור "הצוות".</p>${back(links)}${COPY_SCRIPT}`);
 /** Moves on to Slack by itself, with a button in case the browser does not. */
 const toSlackPage = (address) => page("עוברים ל-Slack", `
   <p>עוד רגע ייפתח דף האישור של Slack. לוחצים שם <bdi>Allow</bdi> וחוזרים לכאן לבד.</p>
@@ -134,17 +187,18 @@ function connected({ conversations, folders, claudeProjects }) {
 	return `מחוברים אצלך: ${parts.length > 0 ? `${parts.join(", ")} ו${/^\d/.test(last) ? "-" : ""}` : ""}${last}`;
 }
 const projectName = (label) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
-function homePage(links, { settings, projects, message }) {
+function homePage(links, { settings, workspaces, projects, message }) {
 	const card = (state) => `<li><details class="project" name="project"><summary><strong>${name(state.project.name)}</strong><small>${connected(state)}</small></summary>
     <div class="actions"><a class="quiet" href="${inProject(links, state.project, "connect")}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></details></li>`;
 	const list = projects.length > 0 ? `<ul class="projects">${projects.map(card).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
-	return page("הפרויקטים המשותפים", `<div class="top"><span>שלום ${name(settings.name)} · ${name(settings.workspaceName)}</span>
-  <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</div></details></div>
-  ${note(message)}
+	return page("הפרויקטים המשותפים", `<div class="top">${greeting(settings.name)}
+  <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</div></details></div>
+  ${tabs(links, workspaces, settings.workspace)}${note(message)}
   <div class="home"><div>${list}</div>
   <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
-  <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p></aside></div>`);
+  <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
+  <p class="soft"><a href="${links.base}/invitation">קישור הצטרפות לבנות</a></p></aside></div>`);
 }
 function askPage(links, list) {
 	return page("בקשה להצטרף", `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
@@ -200,8 +254,9 @@ function addPage(links, project, list) {
 	return page("צירוף בנות", `${list.length > 0 ? form(inProject(links, project, "add"), `${people(`את מי לצרף ל-${name(project.name)}?`, list, "checkbox")}<button class="button">צירוף</button>`) : "<p>כל מי שבסביבת העבודה כבר בצוות. את מי שחסרה מזמינים קודם ל-Slack.</p>"}
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
-const byePage = ({ base }) => page("התנתקת", `<p>החיבור ל-Slack נמחק מהמחשב הזה.</p>${form(`${base}/join`, "<button class=\"quiet\">חיבור מחדש</button>")}`);
-const errorPage = ({ base }, text) => page("משהו לא הסתדר", `<p class="note">${escape(text)}</p><a class="button" href="${base}/">ניסיון נוסף</a>`);
+const byePage = ({ root }, settings) => page("התנתקת", `<p>${settings ? `החיבור ל-${name(settings.workspaceName)} נמחק מהמחשב הזה.` : "החלון נסגר."}</p>${settings ? form(`${root}/join/${settings.clientId}`, "<button class=\"quiet\">חיבור מחדש</button>") : ""}<p class="soft"><a class="quiet" href="${root}/">חזרה לחלון</a></p>`);
+/** Keeps the tabs, because the other workspaces may work well. */
+const errorPage = (links, text, workspaces = [], current = null) => page("משהו לא הסתדר", `${workspaces[0] ? `<div class="top">${greeting(workspaces[0].name)}</div>${tabs(links, workspaces, current)}` : ""}<p class="note">${escape(text)}</p><p><a class="button" href="${links.base}/">ניסיון נוסף</a></p>`);
 // src/panel/server.ts
 const MAX_FORM = 1e5;
 /** A private channel between a person who asks to join and the lead. It belongs to no project, so it is never read. */
@@ -252,8 +307,14 @@ var Panel = class {
 		this.server.close();
 		this.server.closeAllConnections();
 	}
-	get links() {
-		return { base: `/${this.key}` };
+	get root() {
+		return `/${this.key}`;
+	}
+	linksIn(workspace) {
+		return {
+			root: this.root,
+			base: workspace === null ? this.root : `${this.root}/w/${workspace}`
+		};
 	}
 	async answer(request, response) {
 		this.lastUsed = Date.now();
@@ -265,18 +326,17 @@ var Panel = class {
 			return;
 		}
 		let step;
+		const path = isReturn ? [] : url.pathname.slice(this.key.length + 2).split("/").map(decodeURIComponent);
 		try {
 			if (isReturn) step = await this.returnFromSlack(url.searchParams.get("code"));
-			else {
-				const [action = "", id = "", part = ""] = url.pathname.slice(this.key.length + 2).split("/").map(decodeURIComponent);
-				step = request.method === "POST" ? await this.act(action, id, part, await this.readForm(request)) : await this.view(action, id, part);
-			}
+			else step = request.method === "POST" ? await this.act(path, await this.readForm(request)) : await this.view(path);
 		} catch (error) {
-			step = { html: errorPage(this.links, explain(error)) };
+			const current = path[0] === "w" ? path[1] ?? null : null;
+			step = { html: errorPage(this.linksIn(current), explain(error), this.parts.workspaces(), current) };
 		}
 		if (step.message) this.message = step.message;
 		if (step.goTo !== void 0) response.writeHead(303, {
-			location: `${this.links.base}/${step.goTo}`,
+			location: `${this.root}/${step.goTo}`,
 			"referrer-policy": "same-origin"
 		}).end();
 		else if (step.html) show(response, step.html);
@@ -286,57 +346,90 @@ var Panel = class {
 		if (Number(request.headers["content-length"] ?? 0) > MAX_FORM) throw new UserError("The form is too large.");
 		return new URLSearchParams(await text(request));
 	}
-	async view(action, id, part) {
-		if (action === "join" || action === "leave") return { goTo: "" };
-		const settings = this.parts.settings();
+	async view([action = "", id = "", ...rest]) {
+		if (action === "join") return { goTo: "" };
+		const workspaces = this.parts.workspaces();
+		if (action === "invite" && isClientId(id)) {
+			const joined = workspaces.find((s) => s.clientId === id);
+			return joined ? { goTo: `w/${joined.workspace}/` } : { html: invitePage(this.linksIn(null), {
+				clientId: id,
+				workspaceName: rest[0] ?? ""
+			}) };
+		}
 		this.isReady ||= await this.parts.installer.isInstalled();
-		if (!settings || !this.isReady) return { html: startPage(this.links, settings !== null) };
-		const message = this.message;
-		this.message = null;
-		if (action === "") return { html: homePage(this.links, {
+		const [first] = workspaces;
+		if (!first || !this.isReady) return { html: startPage(this.linksIn(null), first !== void 0) };
+		if (action === "add") return { html: addWorkspacePage(this.linksIn(null), workspaces, this.takeMessage()) };
+		if (action === "") return { goTo: `w/${first.workspace}/` };
+		if (action !== "w") return {};
+		const settings = workspaces.find((s) => s.workspace === id);
+		return settings ? this.viewWorkspace(settings, workspaces, rest) : { goTo: "" };
+	}
+	async viewWorkspace(settings, workspaces, [action = "", id = "", part = ""]) {
+		const links = this.linksIn(settings.workspace);
+		if (action === "leave") return { goTo: `w/${settings.workspace}/` };
+		if (action === "invitation") return { html: invitationPage(links, settings) };
+		const message = this.takeMessage();
+		if (action === "") return { html: homePage(links, {
 			settings,
+			workspaces,
 			projects: await this.projectStates(settings),
 			message
 		}) };
-		if (action === "ask") return { html: askPage(this.links, await this.others(settings, [])) };
+		if (action === "ask") return { html: askPage(links, await this.others(settings, [])) };
 		if (action !== "project") return {};
-		const project = await this.project(id);
-		if (part === "connect") return { html: connectPage(this.links, project, await this.parts.conversations(), this.parts.links(settings), message) };
+		const project = await this.project(settings, id);
+		if (part === "connect") return { html: connectPage(links, project, await this.parts.conversations(), this.parts.links, message) };
 		const roster = this.parts.roster(settings, project);
 		const members = await roster.refresh();
-		if (part === "add") return { html: addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
+		if (part === "add") return { html: addPage(links, project, await this.others(settings, members.map((m) => m.id))) };
 		const state = {
 			project,
 			members,
 			user: settings.user,
 			opener: roster.opener()
 		};
-		return { html: part === "edit" ? editPage(this.links, state, message) : teamPage(this.links, state, message) };
+		return { html: part === "edit" ? editPage(links, state, message) : teamPage(links, state, message) };
 	}
-	async act(action, id, part, form) {
-		if (action === "join") return this.join();
+	takeMessage() {
+		const message = this.message;
+		this.message = null;
+		return message;
+	}
+	async act([action = "", id = "", ...rest], form) {
+		if (action === "join") return this.join(id || null);
+		if (action === "add") {
+			const clientId = (form.get("client") ?? "").trim();
+			return isClientId(clientId) ? this.join(clientId) : {
+				goTo: "add",
+				message: "זה לא נראה כמו Client ID. הוא מורכב משני מספרים עם נקודה ביניהם."
+			};
+		}
 		if (action === "stop") {
 			setImmediate(this.parts.stop);
-			return { html: byePage(this.links) };
+			return { html: byePage(this.linksIn(null), null) };
 		}
+		const settings = this.parts.workspaces().find((s) => s.workspace === id);
+		return action === "w" && settings ? this.actInWorkspace(settings, rest, form) : {};
+	}
+	async actInWorkspace(settings, [action = "", id = "", part = ""], form) {
+		const home = `w/${settings.workspace}/`;
 		if (action === "leave") {
-			await this.parts.leave();
-			return { html: byePage(this.links) };
+			await this.parts.leave(settings);
+			return { html: byePage(this.linksIn(null), settings) };
 		}
-		const settings = this.parts.settings();
-		if (!settings) return {};
 		if (action === "open") return this.open(settings, form.get("name") ?? "");
 		if (action === "ask") {
 			await this.ask(settings, form.get("person") ?? "", newProject(form.get("name") ?? "").name);
 			return {
-				goTo: "",
+				goTo: home,
 				message: "הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן."
 			};
 		}
 		if (action !== "project") return {};
-		const project = await this.project(id);
+		const project = await this.project(settings, id);
 		const roster = this.parts.roster(settings, project);
-		const team = `project/${encodeURIComponent(id)}`;
+		const team = `${home}project/${encodeURIComponent(id)}`;
 		const person = form.get("person") ?? "";
 		switch (part) {
 			case "connect": {
@@ -345,7 +438,10 @@ var Panel = class {
 					folders: form.getAll(`${kind}-folder`),
 					claudeProjects: form.getAll(`${kind}-claude-project`)
 				});
-				this.parts.links(settings).choose(project, all("chosen"), all("offered"));
+				this.parts.links.choose({
+					...project,
+					workspace: settings.workspace
+				}, all("chosen"), all("offered"));
 				return {
 					goTo: team,
 					message: "הבחירה נשמרה. שיחות שכבר היו פתוחות לפני התקנת התוסף צריך לסגור ולפתוח שוב."
@@ -384,23 +480,25 @@ var Panel = class {
 		}
 		return [...removed.length > 0 ? [`${new Intl.ListFormat("he").format(removed)} כבר לא בצוות.`] : [], ...problems].join(" ") || "לא נבחר אף אחד.";
 	}
-	async join() {
+	/** Installs what is missing and goes on to Slack. Without a client id, she joins the first workspace, or only updates. */
+	async join(clientId) {
+		if (clientId !== null && !isClientId(clientId)) return {};
 		if (!await this.parts.installer.isInstalled()) await this.parts.installer.install();
 		this.isReady = true;
-		if (this.parts.settings()) return {
+		if (clientId === null && this.parts.workspaces().length > 0) return {
 			goTo: "",
 			message: "העדכון הושלם. הוא יפעל בשיחות חדשות בקלוד."
 		};
-		this.signIn = prepareSignIn(this.parts.site, this.port);
+		this.signIn = prepareSignIn(this.parts.site, this.port, clientId ?? "12894674054374.12991973303617");
 		return { html: toSlackPage(this.signIn.address) };
 	}
 	async returnFromSlack(code) {
 		const { exchange } = this.signIn;
 		this.signIn = null;
-		if (!code) return { html: errorPage(this.links, "החיבור לא אושר ב-Slack, ולכן לא נשמר שום דבר.") };
-		await this.parts.remember(await exchange(code));
+		if (!code) return { html: errorPage(this.linksIn(null), "החיבור לא אושר ב-Slack, ולכן לא נשמר שום דבר.") };
+		const { workspace } = await this.parts.remember(await exchange(code));
 		return {
-			goTo: "",
+			goTo: `w/${workspace}/`,
 			message: "ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות."
 		};
 	}
@@ -408,14 +506,14 @@ var Panel = class {
 		const project = newProject(name);
 		await this.parts.roster(settings, project).open();
 		return {
-			goTo: `project/${project.id}/connect`,
+			goTo: `w/${settings.workspace}/project/${project.id}/connect`,
 			message: "הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו."
 		};
 	}
-	async ask({ user }, person, projectName) {
-		const chat = this.parts.chat();
+	async ask(settings, person, projectName) {
+		const chat = this.parts.chat(settings);
 		const text = addLabel("אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון \"הצוות שלי\".", "message", projectName);
-		await chat.post((await openRoom(chat, REQUESTS, user, [person])).id, {
+		await chat.post((await openRoom(chat, REQUESTS, settings.user, [person])).id, {
 			text,
 			details: {
 				v: 1,
@@ -424,15 +522,14 @@ var Panel = class {
 			}
 		});
 	}
-	async project(id) {
-		const found = projectsIn(await this.parts.chat().myChannels()).find((p) => p.id === id);
+	async project(settings, id) {
+		const found = projectsIn(await this.parts.chat(settings).myChannels()).find((p) => p.id === id);
 		if (!found) throw new UserError("PROJECT_MISSING");
 		return found;
 	}
 	async projectStates(settings) {
-		const links = this.parts.links(settings);
-		return projectsIn(await this.parts.chat().myChannels()).map((project) => {
-			const { conversations, folders, claudeProjects } = links.chosenFor(project);
+		return projectsIn(await this.parts.chat(settings).myChannels()).map((project) => {
+			const { conversations, folders, claudeProjects } = this.parts.links.chosenFor(project);
 			return {
 				project,
 				conversations: conversations.length,
@@ -441,8 +538,8 @@ var Panel = class {
 			};
 		});
 	}
-	async others({ user }, members) {
-		return (await this.parts.chat().people()).filter((p) => p.id !== user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, "he"));
+	async others(settings, members) {
+		return (await this.parts.chat(settings).people()).filter((p) => p.id !== settings.user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, "he"));
 	}
 };
 // src/entry/panel.ts
@@ -466,19 +563,19 @@ async function stopOpenWindow() {
 /** Leaves nothing behind. Every step runs even when an earlier one is impossible. */
 async function uninstall() {
 	await stopOpenWindow();
-	await Promise.all([installer.uninstall().catch(() => {}), readSettings() && leaveSlack()]);
+	await Promise.all([installer.uninstall().catch(() => {}), ...workspaces.list().map(leaveSlack)]);
 	local.clear();
 }
-/** Serves the window until nobody has used it for a while. */
-async function serve() {
+/** Serves the window until nobody has used it for a while. It opens at the given page. */
+async function serve(page) {
 	const panel = new Panel({
 		site,
 		conversations: () => knownConversations(),
-		links: linksOf,
-		settings: readSettings,
+		links,
+		workspaces: () => workspaces.list(),
 		remember,
 		leave: leaveSlack,
-		chat: openChat,
+		chat: (settings) => openChat(settings),
 		roster: (settings, project) => openProject(settings, project).roster,
 		installer,
 		stop
@@ -488,24 +585,45 @@ async function serve() {
 		address = await panel.listen(testBrowser ? testBrowser.port : RETURN_PORT);
 	} catch {
 		const open = local.read(RECORD);
-		if (open) openBrowser(open.address);
+		if (open) openBrowser(open.address + page);
 		return;
 	}
 	local.write(RECORD, { address });
-	openBrowser(address);
+	openBrowser(address + page);
 	setInterval(() => {
 		if (Date.now() - panel.lastUsed >= IDLE_MS) stop();
 	}, 6e4);
 }
-if (process.argv.includes("--serve")) await serve();
-else if (process.argv.includes("--uninstall")) await uninstall();
-else {
-	if (process.argv.includes("--restart")) await stopOpenWindow();
+/** The shortcut leads to the version that was installed first, and updates arrive beside it. */
+async function open(page = "") {
 	const newest = path.join(await installer.newestPlugin(), "dist", "panel.mjs");
-	spawn(process.execPath, [newest, "--serve"], {
+	spawn(process.execPath, [
+		newest,
+		"--serve",
+		page
+	], {
 		detached: true,
 		stdio: "ignore",
 		windowsHide: true
 	}).unref();
+}
+const [action, detail = ""] = process.argv.slice(2);
+switch (action) {
+	case "--serve":
+		await serve(detail);
+		break;
+	case "--invitation": {
+		const invitation = readInvitation(detail);
+		await open(invitation ? invitationPath(invitation) : "");
+		break;
+	}
+	case "--uninstall":
+		await uninstall();
+		break;
+	case "--restart":
+		await stopOpenWindow();
+		await open();
+		break;
+	default: await open();
 }
 export {};

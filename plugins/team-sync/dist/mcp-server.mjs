@@ -1,7 +1,7 @@
 import process$1 from "node:process";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-dae31ad5.mjs";
+import { UserError, ZodISODateTime, _enum, _isoDateTime, _null, any, array, boolean, clone, currentConversation, discriminatedUnion, installer, intersection, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, number, object, openChat, openProject, openTeam, optional, preprocess, projectsIn, record, safeParse, string, toJSONSchema, union, unknown } from "./compose-481f7032.mjs";
 import { CONNECT_FIRST, SETUP_FIRST, announcement, describeMessage } from "./present-120aae6b.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 // node_modules/@modelcontextprotocol/server/dist/chunk-DW13PfO2.mjs
@@ -19689,6 +19689,15 @@ async function channel() {
 	if (!opened.channel) throw new UserError(CONNECT_FIRST);
 	return opened.channel;
 }
+const isNamed = (wanted) => (text) => text.toLowerCase() === wanted.trim().toLowerCase();
+const namesOf = (all) => all.map((s) => s.workspaceName).join(", ");
+/** The workspaces the user means: the named one, or all of them when none is named. */
+async function chosenWorkspaces(name) {
+	const all = (await team()).workspaces;
+	const chosen = name ? all.filter((s) => isNamed(name)(s.workspaceName)) : all;
+	if (chosen.length === 0) throw new UserError(`Not connected to a workspace called "${name}". Connected: ${namesOf(all)}. Another one is added in the window "הצוות שלי".`);
+	return chosen;
+}
 /** Sends exactly what the user was shown, to exactly the people she was shown. */
 async function sendApproved(tool, input) {
 	const { approvals, messenger, roster } = await channel();
@@ -19719,6 +19728,7 @@ async function answer(work) {
 	}
 }
 const person = string().describe("Name or Slack username");
+const workspace = string().optional().describe("The name of the Slack workspace. Needed only when the user is connected to several.");
 const messageId = string().describe("The id of the message");
 function registerTools(server) {
 	server.registerTool("setup", {
@@ -19734,32 +19744,51 @@ function registerTools(server) {
 		};
 	}));
 	server.registerTool("disconnect", {
-		description: "Disconnect this computer from Slack and remove the saved connection.",
-		inputSchema: object({})
-	}, () => answer(leaveSlack));
+		description: "Disconnect this computer from a Slack workspace and remove the saved connection. Without a name, from all of them.",
+		inputSchema: object({ workspace })
+	}, ({ workspace }) => answer(async () => Promise.all((await chosenWorkspaces(workspace)).map(leaveSlack))));
 	server.registerTool("open_project", {
 		description: "Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.",
-		inputSchema: object({ name: string().describe("The name teammates will see") })
-	}, ({ name }) => answer(async () => {
-		const { settings } = await team();
+		inputSchema: object({
+			name: string().describe("The name teammates will see"),
+			workspace
+		})
+	}, ({ name, workspace }) => answer(async () => {
+		const chosen = await chosenWorkspaces(workspace);
+		const [settings] = chosen;
+		if (!settings || chosen.length > 1) throw new UserError(`Ask the user in which Slack workspace to open it: ${namesOf(chosen)}.`);
 		const project = newProject(name);
 		await openProject(settings, project).roster.open();
-		linksOf(settings).connect(project, currentConversation());
+		links.connect({
+			...project,
+			workspace: settings.workspace
+		}, currentConversation());
 		return {
 			opened: project.name,
+			workspace: settings.workspaceName,
 			next: "Add teammates with add_member."
 		};
 	}));
 	server.registerTool("connect_conversation", {
 		description: "Connect this conversation to a shared project the user is in, so that it receives and sends its messages. Only when the user asks.",
-		inputSchema: object({ project: string().describe("The name of the shared project") })
-	}, ({ project: wanted }) => answer(async () => {
-		const { settings } = await team();
-		const mine = projectsIn(await openChat().myChannels());
-		const project = mine.find((p) => p.name.toLowerCase() === wanted.trim().toLowerCase());
-		if (!project) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((p) => p.name).join(", ") || "none yet"}.`);
-		linksOf(settings).connect(project, currentConversation());
-		return { connectedTo: project.name };
+		inputSchema: object({
+			project: string().describe("The name of the shared project"),
+			workspace
+		})
+	}, ({ project: wanted, workspace }) => answer(async () => {
+		const mine = (await Promise.all((await chosenWorkspaces(workspace)).map(async (settings) => projectsIn(await openChat(settings).myChannels()).map((project) => ({
+			project,
+			settings
+		}))))).flat();
+		const found = mine.filter(({ project }) => isNamed(wanted)(project.name));
+		if (found.length > 1) throw new UserError(`Several workspaces have a project called "${wanted}". Ask the user which one: ${namesOf(found.map((f) => f.settings))}.`);
+		const [match] = found;
+		if (!match) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((m) => m.project.name).join(", ") || "none yet"}.`);
+		links.connect({
+			...match.project,
+			workspace: match.settings.workspace
+		}, currentConversation());
+		return { connectedTo: match.project.name };
 	}));
 	const send = (tool, description) => server.registerTool(tool, {
 		description: `${description} The user is asked to approve the exact text and recipients.`,
@@ -19784,8 +19813,7 @@ function registerTools(server) {
 		inputSchema: object({}),
 		annotations: { readOnlyHint: true }
 	}, () => answer(async () => {
-		const { settings } = await team();
-		const { roster, messenger, inbox, project } = await channel();
+		const { settings, roster, messenger, inbox, project } = await channel();
 		const members = await roster.refresh();
 		await messenger.sync();
 		const { statuses, notices } = inbox.overview();
@@ -19843,10 +19871,10 @@ async function watch() {
 		let pause = CHECK_EVERY_MS;
 		try {
 			const team = await openTeam(currentConversation());
-			const identity = team?.channel ? JSON.stringify([team.settings, team.channel.project]) : "";
+			const identity = team?.channel ? JSON.stringify([team.channel.settings, team.channel.project]) : "";
 			if (team?.channel && watched !== identity) {
-				const { messenger, inbox, project } = team.channel;
-				const { user, windowsNotifications } = team.settings;
+				const { messenger, inbox, project, settings } = team.channel;
+				const { user, windowsNotifications } = settings;
 				watched = identity;
 				watcher = new Watcher({
 					messenger,

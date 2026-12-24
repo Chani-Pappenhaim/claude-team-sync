@@ -2,7 +2,7 @@ import path from 'node:path';
 import { ClaudeInstaller, REPOSITORY } from '../adapters/claude-installer.ts';
 import { claudeProjectOf } from '../adapters/claude-records.ts';
 import { defaultFolder, FileStore } from '../adapters/file-store.ts';
-import { SCOPES } from '../adapters/slack-app.ts';
+import { CLIENT_ID, SCOPES } from '../adapters/slack-app.ts';
 import { SLACK } from '../adapters/slack-api.ts';
 import { SlackChat } from '../adapters/slack-chat.ts';
 import { SlackSession, type Connection } from '../adapters/slack-session.ts';
@@ -14,12 +14,14 @@ import { ConversationLinks, type Conversation } from '../app/links.ts';
 import { Messenger } from '../app/messenger.ts';
 import type { Project, Settings } from '../app/ports.ts';
 import { Roster } from '../app/roster.ts';
+import { Workspaces } from '../app/workspaces.ts';
 import { UserError } from '../core/errors.ts';
 
 const LOCAL_TEST_SITE = /^http:\/\/127\.0\.0\.1:\d+$/;
-const SETTINGS = 'settings';
 
 export const local = new FileStore();
+export const workspaces = new Workspaces(local, CLIENT_ID);
+export const links = new ConversationLinks(local, claudeProjectOf);
 
 export const installer = new ClaudeInstaller({
   plugin: path.resolve(import.meta.dirname, '..'),
@@ -29,7 +31,13 @@ export const installer = new ClaudeInstaller({
 
 const testSite = LOCAL_TEST_SITE.test(process.env.TEAM_SYNC_TEST_SITE ?? '') ? process.env.TEAM_SYNC_TEST_SITE! : null;
 export const site = testSite ?? SLACK;
-const session = new SlackSession({ local, vault: windowsVault, site });
+const sessions = new Map<string, SlackSession>();
+
+function sessionOf(workspace: string): SlackSession {
+  const session = sessions.get(workspace) ?? new SlackSession({ local, vault: windowsVault, site, workspace });
+  sessions.set(workspace, session);
+  return session;
+}
 
 /** In tests, stands in for a person who presses the button on the join page and approves. */
 async function approveInTest(address: string): Promise<void> {
@@ -60,30 +68,30 @@ export function currentConversation(): Conversation {
   return { id: noted && noted.at > startedAt ? noted.id : (process.env.CLAUDE_CODE_SESSION_ID ?? null), folder: folder() };
 }
 
-export const linksOf = ({ workspace }: Settings) => new ConversationLinks(local, workspace, claudeProjectOf);
+export const openChat = ({ workspace }: Settings, timeoutMs?: number) =>
+  new SlackChat({ session: sessionOf(workspace), local, site, workspace, ...(timeoutMs && { timeoutMs }) });
 
-export const openChat = (timeoutMs?: number) => new SlackChat({ session, local, site, ...(timeoutMs && { timeoutMs }) });
-
-export const readSettings = () => local.read<Settings>(SETTINGS);
-
-/** Saves an approved connection and learns who the person is. */
+/** Saves an approved connection and learns which workspace it is for and who the person is there. */
 export async function remember(connection: Connection, windowsNotifications = false): Promise<Settings> {
-  await session.save(connection);
-  const chat = openChat();
+  const chat = new SlackChat({ session: { token: async () => connection.accessToken }, local, site, workspace: 'joining' });
   const { user, workspace, workspaceName } = await chat.whoAmI();
   const settings: Settings = {
     workspace, workspaceName, user, windowsNotifications,
+    clientId: connection.clientId,
+    joinedAt: workspaces.find(workspace)?.joinedAt ?? Date.now(),
     name: (await chat.person(user))?.name ?? user,
     permissions: { asked: SCOPES, given: connection.scopes },
   };
-  local.write(SETTINGS, settings);
+  await sessionOf(workspace).save(connection);
+  workspaces.save(settings);
   return settings;
 }
 
-/** Opens the join page and remembers the connection once the person approves. */
+/** Opens the join page of the first workspace and remembers the connection once the person approves. */
 export function joinTeam(windowsNotifications: boolean) {
   return signInToSlack({
     site,
+    clientId: CLIENT_ID,
     ...testBrowser,
     complete: async (connection) => {
       const { name, workspaceName } = await remember(connection, windowsNotifications);
@@ -94,21 +102,23 @@ export function joinTeam(windowsNotifications: boolean) {
   });
 }
 
-/** Ends the connection in Slack and removes it from this computer. */
-export async function leaveSlack(): Promise<{ isEndedInSlack: boolean }> {
-  const isEndedInSlack = await openChat().signOut().then(() => true, () => false);
-  session.forget();
-  local.remove(SETTINGS);
-  return { isEndedInSlack };
+/** Ends the connection to one workspace in Slack and removes it from this computer. */
+export async function leaveSlack(settings: Settings): Promise<{ workspace: string; isEndedInSlack: boolean }> {
+  const isEndedInSlack = await openChat(settings).signOut().then(() => true, () => false);
+  sessionOf(settings.workspace).forget();
+  workspaces.remove(settings.workspace);
+  return { workspace: settings.workspaceName, isEndedInSlack };
 }
 
 export interface Team {
-  settings: Settings;
+  /** Every workspace this computer is connected to. */
+  workspaces: Settings[];
   /** Null when the conversation is not connected to a shared project. */
   channel: ProjectTeam | null;
 }
 
 export interface ProjectTeam {
+  settings: Settings;
   project: Project;
   roster: Roster;
   messenger: Messenger;
@@ -117,11 +127,11 @@ export interface ProjectTeam {
 }
 
 export function openProject(settings: Settings, project: Project, timeoutMs?: number): ProjectTeam {
-  const context = { chat: openChat(timeoutMs), local, settings, project };
+  const context = { chat: openChat(settings, timeoutMs), local, settings, project };
   const roster = new Roster(context);
   const messenger = new Messenger({ ...context, roster });
   return {
-    project, roster, messenger,
+    settings, project, roster, messenger,
     inbox: new Inbox({ messenger, local, settings, project }),
     approvals: new Approvals({ local, project, roster, messenger }),
   };
@@ -129,8 +139,9 @@ export function openProject(settings: Settings, project: Project, timeoutMs?: nu
 
 /** Connects the parts for one conversation, or returns null before setup. */
 export async function openTeam(conversation: Conversation, timeoutMs?: number): Promise<Team | null> {
-  const settings = readSettings();
-  if (!settings) return null;
-  const project = linksOf(settings).projectOf(conversation);
-  return { settings, channel: project && openProject(settings, project, timeoutMs) };
+  const all = workspaces.list();
+  if (all.length === 0) return null;
+  const project = links.projectOf(conversation);
+  const settings = all.find((s) => s.workspace === project?.workspace);
+  return { workspaces: all, channel: project && settings ? openProject(settings, project, timeoutMs) : null };
 }

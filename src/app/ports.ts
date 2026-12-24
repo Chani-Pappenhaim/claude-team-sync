@@ -51,8 +51,12 @@ export interface Vault {
   reveal(sealed: string): Promise<string>;
 }
 
+/** One person in one Slack workspace. */
 export interface Settings {
   workspace: string;
+  /** The Slack app of this workspace. */
+  clientId: string;
+  joinedAt: number;
   workspaceName: string;
   user: string;
   name: string;
@@ -62,6 +66,11 @@ export interface Settings {
 }
 
 export type { Project };
+
+/** A shared project together with the workspace it lives in. */
+export interface PlacedProject extends Project {
+  workspace: string;
+}
 
 /** The local folder name for one project in one workspace. */
 export const scopeOf = (settings: Settings, project: Project) => `${settings.workspace}-${encodeURIComponent(project.id)}`;

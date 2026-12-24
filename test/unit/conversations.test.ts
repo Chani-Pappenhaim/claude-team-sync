@@ -7,10 +7,10 @@ import { ConversationLinks, NOTHING } from '../../src/app/links.ts';
 import { knownConversations } from '../../src/panel/conversations.ts';
 import { temporaryFolder } from '../support/team.ts';
 
-const [app, site] = [{ id: 'a', name: 'app' }, { id: 'b', name: 'site' }];
+const [app, site] = [{ id: 'a', name: 'app', workspace: 'T1' }, { id: 'b', name: 'site', workspace: 'T2' }];
 
 describe('which project a conversation belongs to', () => {
-  const links = () => new ConversationLinks(new FileStore(temporaryFolder()), 'T1');
+  const links = () => new ConversationLinks(new FileStore(temporaryFolder()));
   it('prefers the choice for the conversation over the choice for its folder', () => {
     const chosen = links();
     chosen.choose(app, { ...NOTHING, folders: ['/work/x'] }, NOTHING);
@@ -23,7 +23,7 @@ describe('which project a conversation belongs to', () => {
   });
   it('prefers the Claude project over the folder, and the conversation over both', () => {
     const asked: string[] = [];
-    const chosen = new ConversationLinks(new FileStore(temporaryFolder()), 'T1', (id) => (asked.push(id), id === '9' ? null : 'chan_1'));
+    const chosen = new ConversationLinks(new FileStore(temporaryFolder()), (id) => (asked.push(id), id === '9' ? null : 'chan_1'));
     chosen.choose(app, { ...NOTHING, folders: ['/work/x'] }, NOTHING);
     expect(chosen.projectOf({ id: '1', folder: '/work/x' })).toEqual(app);
     expect(asked).toEqual([]);
@@ -35,10 +35,11 @@ describe('which project a conversation belongs to', () => {
   });
   it('keeps the choices that an earlier version saved', () => {
     const local = new FileStore(temporaryFolder());
-    local.write('links/T1', { conversations: { 1: app }, folders: {} });
-    const chosen = new ConversationLinks(local, 'T1');
+    local.write('links/T1', { conversations: { 1: { id: 'a', name: 'app' } }, folders: {} });
+    const chosen = new ConversationLinks(local);
     chosen.choose(site, { ...NOTHING, claudeProjects: ['chan_1'] }, NOTHING);
     expect([chosen.projectOfConversation('1'), chosen.projectOfClaudeProject('chan_1')]).toEqual([app, site]);
+    expect(local.names('links')).toEqual([]);
   });
   it('connects the folder when the conversation is unknown', () => {
     const chosen = links();

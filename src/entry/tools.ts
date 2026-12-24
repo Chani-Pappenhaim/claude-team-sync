@@ -1,8 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { UserError } from '../core/errors.ts';
+import type { Settings } from '../app/ports.ts';
 import { newProject, projectsIn } from '../core/channel.ts';
-import { currentConversation, joinTeam, leaveSlack, linksOf, openChat, openProject, openTeam, type Team } from './compose.ts';
+import { currentConversation, joinTeam, leaveSlack, links, openChat, openProject, openTeam, type Team } from './compose.ts';
 import { sendingTools, type SendingTool } from './drafts.ts';
 import { CONNECT_FIRST, describeMessage, SETUP_FIRST } from './present.ts';
 
@@ -16,6 +17,17 @@ async function channel() {
   const opened = await team();
   if (!opened.channel) throw new UserError(CONNECT_FIRST);
   return opened.channel;
+}
+
+const isNamed = (wanted: string) => (text: string) => text.toLowerCase() === wanted.trim().toLowerCase();
+const namesOf = (all: Settings[]) => all.map((s) => s.workspaceName).join(', ');
+
+/** The workspaces the user means: the named one, or all of them when none is named. */
+async function chosenWorkspaces(name?: string): Promise<Settings[]> {
+  const all = (await team()).workspaces;
+  const chosen = name ? all.filter((s) => isNamed(name)(s.workspaceName)) : all;
+  if (chosen.length === 0) throw new UserError(`Not connected to a workspace called "${name}". Connected: ${namesOf(all)}. Another one is added in the window "הצוות שלי".`);
+  return chosen;
 }
 
 /** Sends exactly what the user was shown, to exactly the people she was shown. */
@@ -42,6 +54,7 @@ async function answer(work: () => Promise<unknown>) {
 }
 
 const person = z.string().describe('Name or Slack username');
+const workspace = z.string().optional().describe('The name of the Slack workspace. Needed only when the user is connected to several.');
 const messageId = z.string().describe('The id of the message');
 
 export function registerTools(server: McpServer): void {
@@ -64,8 +77,8 @@ export function registerTools(server: McpServer): void {
 
   server.registerTool(
     'disconnect',
-    { description: 'Disconnect this computer from Slack and remove the saved connection.', inputSchema: z.object({}) },
-    () => answer(leaveSlack),
+    { description: 'Disconnect this computer from a Slack workspace and remove the saved connection. Without a name, from all of them.', inputSchema: z.object({ workspace }) },
+    ({ workspace }) => answer(async () => Promise.all((await chosenWorkspaces(workspace)).map(leaveSlack))),
   );
 
   server.registerTool(
@@ -73,15 +86,17 @@ export function registerTools(server: McpServer): void {
     {
       description:
         'Open a new shared project with a private Slack channel, which makes the user its team lead, and connect this conversation to it. Once per project. Confirm first that no teammate has already opened it.',
-      inputSchema: z.object({ name: z.string().describe('The name teammates will see') }),
+      inputSchema: z.object({ name: z.string().describe('The name teammates will see'), workspace }),
     },
-    ({ name }) =>
+    ({ name, workspace }) =>
       answer(async () => {
-        const { settings } = await team();
+        const chosen = await chosenWorkspaces(workspace);
+        const [settings] = chosen;
+        if (!settings || chosen.length > 1) throw new UserError(`Ask the user in which Slack workspace to open it: ${namesOf(chosen)}.`);
         const project = newProject(name);
         await openProject(settings, project).roster.open();
-        linksOf(settings).connect(project, currentConversation());
-        return { opened: project.name, next: 'Add teammates with add_member.' };
+        links.connect({ ...project, workspace: settings.workspace }, currentConversation());
+        return { opened: project.name, workspace: settings.workspaceName, next: 'Add teammates with add_member.' };
       }),
   );
 
@@ -89,16 +104,18 @@ export function registerTools(server: McpServer): void {
     'connect_conversation',
     {
       description: 'Connect this conversation to a shared project the user is in, so that it receives and sends its messages. Only when the user asks.',
-      inputSchema: z.object({ project: z.string().describe('The name of the shared project') }),
+      inputSchema: z.object({ project: z.string().describe('The name of the shared project'), workspace }),
     },
-    ({ project: wanted }) =>
+    ({ project: wanted, workspace }) =>
       answer(async () => {
-        const { settings } = await team();
-        const mine = projectsIn(await openChat().myChannels());
-        const project = mine.find((p) => p.name.toLowerCase() === wanted.trim().toLowerCase());
-        if (!project) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((p) => p.name).join(', ') || 'none yet'}.`);
-        linksOf(settings).connect(project, currentConversation());
-        return { connectedTo: project.name };
+        const mine = (await Promise.all((await chosenWorkspaces(workspace)).map(async (settings) =>
+          projectsIn(await openChat(settings).myChannels()).map((project) => ({ project, settings }))))).flat();
+        const found = mine.filter(({ project }) => isNamed(wanted)(project.name));
+        if (found.length > 1) throw new UserError(`Several workspaces have a project called "${wanted}". Ask the user which one: ${namesOf(found.map((f) => f.settings))}.`);
+        const [match] = found;
+        if (!match) throw new UserError(`No shared project called "${wanted}". The user's projects: ${mine.map((m) => m.project.name).join(', ') || 'none yet'}.`);
+        links.connect({ ...match.project, workspace: match.settings.workspace }, currentConversation());
+        return { connectedTo: match.project.name };
       }),
   );
 
@@ -135,8 +152,7 @@ export function registerTools(server: McpServer): void {
     },
     () =>
       answer(async () => {
-        const { settings } = await team();
-        const { roster, messenger, inbox, project } = await channel();
+        const { settings, roster, messenger, inbox, project } = await channel();
         const members = await roster.refresh();
         await messenger.sync();
         const { statuses, notices } = inbox.overview();

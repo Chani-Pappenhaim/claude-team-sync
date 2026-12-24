@@ -93,7 +93,7 @@ describe('Slack', () => {
   it('replaces a rejected token once and repeats the request', async () => {
     const asked: (string | undefined)[] = [];
     const token = async (rejected?: string) => (asked.push(rejected), rejected ? 'ULEA' : 'old');
-    const chat = new SlackChat({ session: { token }, local: new FileStore(temporaryFolder()), site });
+    const chat = new SlackChat({ session: { token }, local: new FileStore(temporaryFolder()), site, workspace: 'T1' });
     expect(await chat.whoAmI()).toEqual({ user: 'ULEA', workspace: 'T1', workspaceName: 'הצוות שלנו' });
     expect(asked).toEqual([undefined, 'old']);
   });

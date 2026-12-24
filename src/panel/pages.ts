@@ -1,4 +1,6 @@
-import { escape, page } from '../adapters/join-pages.ts';
+import { COPY_SCRIPT, escape, page } from '../adapters/join-pages.ts';
+import { invitationLink, type Invitation } from '../adapters/invitation.ts';
+import { NEW_APP_PAGE } from '../adapters/slack-app.ts';
 import type { ConversationLinks } from '../app/links.ts';
 import type { Project, Settings } from '../app/ports.ts';
 import type { Member, Person } from '../core/team.ts';
@@ -6,7 +8,17 @@ import type { ConversationGroup } from './conversations.ts';
 
 /** Every address starts with the panel's private key. */
 export interface Links {
+  root: string;
+  /** The start of the addresses of the workspace that is shown now. */
   base: string;
+}
+
+const greeting = (person: string) => `<span>שלום ${name(person)}</span>`;
+
+/** One tab for every connected workspace, and one for adding another. */
+function tabs({ root }: Links, workspaces: Settings[], current: string | null): string {
+  const tab = (address: string, label: string, isCurrent: boolean) => `<a href="${escape(address)}"${isCurrent ? ' aria-current="page"' : ''}>${label}</a>`;
+  return `<nav class="tabs" aria-label="סביבות Slack">${workspaces.map((s) => tab(`${root}/w/${s.workspace}/`, name(s.workspaceName), s.workspace === current)).join('')}${tab(`${root}/add`, '+ סביבה נוספת', current === null)}</nav>`;
 }
 
 const inProject = ({ base }: Links, { id }: Project, action = '') => `${base}/project/${encodeURIComponent(id)}${action && `/${action}`}`;
@@ -20,10 +32,36 @@ const people = (question: string, list: Person[], type: 'checkbox' | 'radio') =>
   .map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === 'radio' ? ' required' : ''}> <span>${name(p.name)}</span></label>`)
   .join('')}</fieldset>`;
 
-export const startPage = ({ base }: Links, isUpdate: boolean) => page(isUpdate ? 'יש גרסה חדשה' : 'הצטרפות לצוות', `
+export const startPage = ({ root }: Links, isUpdate: boolean) => page(isUpdate ? 'יש גרסה חדשה' : 'הצטרפות לצוות', `
   <p>${isUpdate ? 'לחיצה אחת מעדכנת את תיאום הצוות בקלוד.' : 'לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack.'}</p>
-  ${form(`${base}/join`, `<button class="button">${isUpdate ? 'עדכון' : 'הצטרפות'}</button>`)}
-  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack.</p>`);
+  ${form(`${root}/join`, `<button class="button">${isUpdate ? 'עדכון' : 'הצטרפות'}</button>`)}
+  <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack.</p>
+  ${isUpdate ? '' : '<p class="soft">קיבלת קישור הצטרפות? חוזרים לדף שלו ולוחצים שם שוב "הצטרפות".</p>'}`);
+
+/** What a person sees after pressing an invitation link. */
+export const invitePage = ({ root }: Links, { clientId, workspaceName }: Invitation) => page('הצטרפות לצוות', `
+  <p>הוזמנת לסביבת Slack: <strong>${name(workspaceName || 'בלי שם')}</strong></p>
+  ${form(`${root}/join/${clientId}`, '<button class="button">הצטרפות</button>')}
+  <p class="soft">בדף הבא של Slack לוחצים <bdi>Allow</bdi>. מצטרפים רק אם מכירים את מי ששלחה את הקישור.</p>
+  <p class="soft"><a class="quiet" href="${root}/">ביטול</a></p>`);
+
+/** Guides the first person of another workspace. */
+export const addWorkspacePage = (links: Links, workspaces: Settings[], problem: string | null) => page('סביבת Slack נוספת', `<div class="top">${greeting(workspaces[0]?.name ?? '')}</div>${tabs(links, workspaces, null)}${note(problem)}
+  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על קישור ההצטרפות שקיבלת, ולא צריך כלום מכאן.</p>
+  <p>את הראשונה בסביבה? עושים את זה פעם אחת:</p>
+  <ol class="steps">
+    <li>פותחים את Slack, בוחרים את הסביבה ולוחצים <bdi>Next</bdi> ואז <bdi>Create</bdi>. הכול כבר ממולא.<br><a class="quiet" href="${escape(NEW_APP_PAGE)}" target="_blank" rel="noopener">פתיחת Slack</a></li>
+    <li>בדף שנפתח, תחת <bdi>App Credentials</bdi>, מעתיקים את <bdi>Client ID</bdi>.</li>
+    <li>${form(`${links.root}/add`, '<label class="field">מדביקים אותו כאן<input name="client" required autocomplete="off" dir="ltr" inputmode="decimal" placeholder="123456789.123456789"></label><button class="button">חיבור</button>')}</li>
+  </ol>
+  <p class="soft">המזהה הזה אינו סיסמה. את <bdi>Client Secret</bdi> לא מעתיקים ולא שולחים לאף אחת.</p>`);
+
+/** The link that lets others join this workspace with one press. */
+export const invitationPage = (links: Links, { clientId, workspaceName }: Settings) => page('קישור הצטרפות', `
+  <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות".</p>
+  <label class="field">הקישור<input id="link" readonly dir="ltr" value="${escape(invitationLink({ clientId, workspaceName }))}"></label>
+  <button class="button" id="copy" type="button">העתקת הקישור</button><p class="soft" id="copied" role="status"></p>
+  <p class="soft">אחרי שהצטרפו, מצרפים אותן לפרויקט בכפתור "הצוות".</p>${back(links)}${COPY_SCRIPT}`);
 
 /** Moves on to Slack by itself, with a button in case the browser does not. */
 export const toSlackPage = (address: string) => page('עוברים ל-Slack', `
@@ -53,24 +91,26 @@ const projectName = (label: string) => `<label class="field">${label}<input name
 
 export interface HomeState {
   settings: Settings;
+  workspaces: Settings[];
   projects: ProjectState[];
   message: string | null;
 }
 
-export function homePage(links: Links, { settings, projects, message }: HomeState): string {
+export function homePage(links: Links, { settings, workspaces, projects, message }: HomeState): string {
   // Sharing a name lets only one project be open at a time.
   const card = (state: ProjectState) => `<li><details class="project" name="project"><summary><strong>${name(state.project.name)}</strong><small>${connected(state)}</small></summary>
     <div class="actions"><a class="quiet" href="${inProject(links, state.project, 'connect')}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></details></li>`;
   const list = projects.length > 0
     ? `<ul class="projects">${projects.map(card).join('')}</ul>`
     : '<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>';
-  return page('הפרויקטים המשותפים', `<div class="top"><span>שלום ${name(settings.name)} · ${name(settings.workspaceName)}</span>
-  <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</div></details></div>
-  ${note(message)}
+  return page('הפרויקטים המשותפים', `<div class="top">${greeting(settings.name)}
+  <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</div></details></div>
+  ${tabs(links, workspaces, settings.workspace)}${note(message)}
   <div class="home"><div>${list}</div>
   <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
-  <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p></aside></div>`);
+  <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
+  <p class="soft"><a href="${links.base}/invitation">קישור הצטרפות לבנות</a></p></aside></div>`);
 }
 
 export function askPage(links: Links, list: Person[]): string {
@@ -150,6 +190,8 @@ export function addPage(links: Links, project: Project, list: Person[]): string 
   <p class="soft"><a class="quiet" href="${inProject(links, project)}">חזרה לצוות</a></p>`);
 }
 
-export const byePage = ({ base }: Links) => page('התנתקת', `<p>החיבור ל-Slack נמחק מהמחשב הזה.</p>${form(`${base}/join`, '<button class="quiet">חיבור מחדש</button>')}`);
+export const byePage = ({ root }: Links, settings: Settings | null) => page('התנתקת', `<p>${settings ? `החיבור ל-${name(settings.workspaceName)} נמחק מהמחשב הזה.` : 'החלון נסגר.'}</p>${settings ? form(`${root}/join/${settings.clientId}`, '<button class="quiet">חיבור מחדש</button>') : ''}<p class="soft"><a class="quiet" href="${root}/">חזרה לחלון</a></p>`);
 
-export const errorPage = ({ base }: Links, text: string) => page('משהו לא הסתדר', `<p class="note">${escape(text)}</p><a class="button" href="${base}/">ניסיון נוסף</a>`);
+/** Keeps the tabs, because the other workspaces may work well. */
+export const errorPage = (links: Links, text: string, workspaces: Settings[] = [], current: string | null = null) =>
+  page('משהו לא הסתדר', `${workspaces[0] ? `<div class="top">${greeting(workspaces[0].name)}</div>${tabs(links, workspaces, current)}` : ''}<p class="note">${escape(text)}</p><p><a class="button" href="${links.base}/">ניסיון נוסף</a></p>`);
