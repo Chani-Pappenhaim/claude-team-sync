@@ -7176,8 +7176,83 @@ const windowsVault = {
 	protect: async (text) => run("Protect", Buffer.from(text, "utf8").toString("base64")),
 	reveal: async (sealed) => Buffer.from(await run("Unprotect", sealed), "base64").toString("utf8")
 };
+// src/core/consent.ts
+const APPROVING = [
+	"מאשרת",
+	"מאשר",
+	"מאושר",
+	"מאושרת",
+	"מסכימה",
+	"מסכים",
+	"כן",
+	"בסדר",
+	"אוקיי",
+	"אוקי",
+	"סבבה",
+	"לשלוח",
+	"שלחי",
+	"שלח",
+	"תשלחי",
+	"תשלח",
+	"yes",
+	"ok",
+	"okay",
+	"approve",
+	"approved",
+	"agreed",
+	"send"
+];
+const NEUTRAL = [
+	"אני",
+	"את",
+	"זה",
+	"אותו",
+	"אותה",
+	"ההודעה",
+	"הקובץ",
+	"עכשיו",
+	"בבקשה",
+	"תודה",
+	"מצוין",
+	"יופי",
+	"מעולה",
+	"i",
+	"it",
+	"the",
+	"message",
+	"now",
+	"please",
+	"thanks"
+];
+/**
+* Whether a whole message says nothing but "I approve".
+* A condition, a question, a correction or any unknown word means that it does not.
+*/
+function isApproval(message) {
+	if (message.length > 60 || /[?؟]/.test(message)) return false;
+	const words = message.toLowerCase().split(/[\s,.!:;\-–—\p{Extended_Pictographic}\p{Cf}\ufe0f]+/u).filter(Boolean);
+	return words.some((w) => APPROVING.includes(w)) && words.every((w) => APPROVING.includes(w) || NEUTRAL.includes(w));
+}
 // src/app/approvals.ts
 const VALID_MS = 864e5;
+const WORDS_VALID_MS = 18e5;
+const previewOf = (conversation) => `previews/${encodeURIComponent(conversation)}`;
+const previewed = (local, conversation) => local.read(previewOf(conversation))?.description ?? null;
+/**
+* Takes in what the user wrote. Her approval counts only for what was shown last, and only in her very next message.
+* Returns whether it approved something.
+*/
+function hearUser(local, conversation, message) {
+	const preview = local.read(previewOf(conversation));
+	if (!preview) return false;
+	const isApproved = !preview.isApproved && Date.now() - preview.at < WORDS_VALID_MS && isApproval(message);
+	if (isApproved) local.write(previewOf(conversation), {
+		...preview,
+		isApproved
+	});
+	else local.remove(previewOf(conversation));
+	return isApproved;
+}
 const KINDS = {
 	message: "הודעה",
 	question: "שאלה",
@@ -7212,6 +7287,40 @@ var Approvals = class {
 			draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
 			`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
 		].join("\n");
+	}
+	/** Shows a draft in the conversation, so that the user can approve it in words. */
+	async preview(draft, conversation) {
+		const { local } = this.parts;
+		const description = await this.show(draft);
+		local.write(previewOf(conversation), {
+			proof: this.proofOf(draft, description),
+			description,
+			at: Date.now(),
+			isApproved: false
+		});
+		local.prune("previews");
+		return description;
+	}
+	/** Describes a draft that is about to be sent, and tells whether the user already approved exactly this in words. Each approval counts once. */
+	async request(draft, conversation) {
+		const { local } = this.parts;
+		const description = await this.show(draft);
+		return {
+			description,
+			isApproved: await local.exclusive(`approving-${encodeURIComponent(conversation)}`, async () => {
+				const preview = local.read(previewOf(conversation));
+				local.remove(previewOf(conversation));
+				return !!preview?.isApproved && Date.now() - preview.at < WORDS_VALID_MS && preview.proof === this.proofOf(draft, description);
+			})
+		};
+	}
+	proofOf(draft, description) {
+		const name = this.nameOf(draft);
+		return JSON.stringify([
+			name,
+			this.parts.local.read(name)?.to,
+			description
+		]);
 	}
 	/** Returns the recipients that were shown. Refuses anything that was not shown first. */
 	take(draft) {
@@ -8087,4 +8196,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, chosenChannelName, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, hearUser, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, previewed, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { isWaiting, newsToWakeFor, startWaiting } from "./waiting-b645e628.mjs";
-import { currentConversation, local, object, openTeam, string } from "./compose-4958b06d.mjs";
+import { currentConversation, local, object, openTeam, string } from "./compose-736a78d0.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/wait.ts
 const LOOK_EVERY_MS = 2e3;

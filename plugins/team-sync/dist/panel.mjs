@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, chosenChannelName, claudeProjectIn, downloads, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-4958b06d.mjs";
+import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, chosenChannelName, claudeProjectIn, downloads, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-736a78d0.mjs";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";

@@ -1,4 +1,4 @@
-import { describeSize } from "./compose-4958b06d.mjs";
+import { describeSize } from "./compose-736a78d0.mjs";
 // src/entry/present.ts
 const SETUP_FIRST = "Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.";
 const CONNECT_FIRST = "This conversation is not connected to a shared project. The user can choose in the window \"הצוות שלי\" (a shortcut on the desktop), or tell you the project and you call connect_conversation.";

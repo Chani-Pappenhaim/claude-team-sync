@@ -1,4 +1,4 @@
-import { _enum, array, chosenChannelName, object, readAttachment, string } from "./compose-4958b06d.mjs";
+import { _enum, array, chosenChannelName, object, readAttachment, string } from "./compose-736a78d0.mjs";
 // src/entry/drafts.ts
 const text = string().describe("The text, in the language the user writes in");
 const recipients = array(string()).min(1).describe("Names or Slack usernames, or [\"all\"] for the whole team. Named people receive it in a separate private channel for just them.");

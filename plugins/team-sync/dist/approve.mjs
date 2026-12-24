@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { currentConversation, object, openTeam, string, unknown } from "./compose-4958b06d.mjs";
+import { currentConversation, object, openTeam, string, unknown } from "./compose-736a78d0.mjs";
 import { sendingTools } from "./drafts-bf39f3d4.mjs";
 import { CONNECT_FIRST, SETUP_FIRST } from "./present-120aae6b.mjs";
 // src/entry/approve.ts
@@ -9,7 +9,7 @@ const inputSchema = object({
 	tool_name: string(),
 	tool_input: unknown()
 });
-/** Has Claude Code ask the user, in every permission mode, before anything is sent. */
+/** Has Claude Code ask the user, in every permission mode, before anything is sent, unless she approved exactly this in words. */
 async function decide() {
 	try {
 		const { session_id: id, tool_name: tool, tool_input: input } = inputSchema.parse(JSON.parse(await text(process.stdin)));
@@ -22,9 +22,10 @@ async function decide() {
 			permissionDecisionReason: team ? CONNECT_FIRST : SETUP_FIRST
 		};
 		const draft = sendingTools[tool.split("__").at(-1)].draft(input);
+		const { description, isApproved } = await team.channel.approvals.request(draft, id);
 		return {
-			permissionDecision: "ask",
-			permissionDecisionReason: await team.channel.approvals.show(draft)
+			permissionDecision: isApproved ? "allow" : "ask",
+			permissionDecisionReason: description
 		};
 	} catch (error) {
 		return {

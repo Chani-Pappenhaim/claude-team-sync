@@ -1,5 +1,6 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
+import { hearUser, previewed } from '../app/approvals.ts';
 import { stopWaiting } from '../app/waiting.ts';
 import { currentConversation, local, noteConversation, openTeam, type Team, workspaces } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
@@ -12,6 +13,8 @@ const inputSchema = z.object({
   session_id: z.string(),
   hook_event_name: z.enum(['SessionStart', 'UserPromptSubmit', 'PostToolUse']),
   agent_id: z.string().optional(),
+  prompt: z.string().optional(),
+  tool_name: z.string().optional(),
 });
 type HookInput = z.infer<typeof inputSchema>;
 
@@ -24,13 +27,28 @@ async function refresh({ channel }: Team, event: HookInput['hook_event_name']): 
 
 const REOPEN = '"הצוות שלי" התעדכן. שיחות שהיו פתוחות לפני העדכון צריך לסגור ולפתוח מחדש, כדי שימשיכו לקבל הודעות.';
 
+const PREVIEW = /^mcp__.*team-sync.*__preview$/;
+const APPROVED = 'The user approved the last previewed draft in words. Send it now with the same tool and exactly the same input.';
+
 async function run(input: HookInput): Promise<object | null> {
   if (input.agent_id) return null;
-  const output = await news(input);
-  return workspaces.takeMoved() ? { ...output, systemMessage: [REOPEN, output?.systemMessage].filter(Boolean).join('\n') } : output;
+  // First of all, so that a slow network cannot lose what the user wrote.
+  const isApproved = input.hook_event_name === 'UserPromptSubmit' && hearUser(local, input.session_id, input.prompt ?? '');
+  const shown = input.tool_name && PREVIEW.test(input.tool_name) ? previewed(local, input.session_id) : null;
+  const output = await news(input).catch((error: unknown) => {
+    if (!isApproved && !shown) throw error;
+    return null;
+  });
+  const notices = [workspaces.takeMoved() && REOPEN, shown, output?.systemMessage].filter(Boolean);
+  const context = [isApproved && APPROVED, output?.hookSpecificOutput.additionalContext].filter(Boolean);
+  if (notices.length === 0 && context.length === 0) return null;
+  return {
+    ...(notices.length > 0 && { systemMessage: notices.join('\n') }),
+    ...(context.length > 0 && { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: context.join('\n') } }),
+  };
 }
 
-async function news(input: HookInput): Promise<{ systemMessage?: string; hookSpecificOutput: object } | null> {
+async function news(input: HookInput): Promise<{ systemMessage?: string; hookSpecificOutput: { additionalContext: string } } | null> {
   if (input.hook_event_name === 'SessionStart') noteConversation(input.session_id);
   if (input.hook_event_name === 'UserPromptSubmit') stopWaiting(local, input.session_id);
   const team = await openTeam({ ...currentConversation(), id: input.session_id }, NETWORK_BUDGET_MS);
@@ -45,7 +63,7 @@ async function news(input: HookInput): Promise<{ systemMessage?: string; hookSpe
   const notice = announcement(fresh);
   return {
     ...(notice && { systemMessage: `📬 ${notice} (${project.name})` }),
-    hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext: context },
+    hookSpecificOutput: { additionalContext: context },
   };
 }
 

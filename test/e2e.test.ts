@@ -87,7 +87,7 @@ describe('Feature: the bundled plugin', () => {
     const [lea, rachel] = [await claudeOf('ULEA'), await claudeOf('URACHEL')];
     expect(await lea.hook('SessionStart', { source: 'startup' })).toBeNull();
     expect(await lea.use('send_message', { to: ['all'], text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
-    expect(await lea.tools()).toHaveLength(17);
+    expect(await lea.tools()).toHaveLength(18);
 
     expect(JSON.parse((await lea.use('setup')).text)).toMatchObject({ connectedAs: 'לאה', project: null, next: expect.stringContaining('connect_conversation') });
     expect((await lea.use('open_project', { name: 'app' })).failed).toBe(false);
@@ -152,6 +152,18 @@ describe('Feature: the bundled plugin', () => {
 
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
+
+    const inWords = { to: ['רחל'], text: 'אישור במילים' };
+    const preview = () => lea.use('preview', { tool: 'send_message', input: inWords });
+    expect(JSON.parse((await preview()).text).draft).toContain('נוסח: אישור במילים');
+    expect((await lea.hook('PostToolUse', { tool_name: 'mcp__plugin_team-sync_team-sync__preview' })).systemMessage).toContain('אל: רחל (ערוץ פרטי, רק לכן)');
+    expect((await lea.hook('UserPromptSubmit', { prompt: 'אני מאשרת' })).hookSpecificOutput).toMatchObject({ hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('approved') });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('allow');
+    expect((await lea.use('send_message', inWords, false)).failed).toBe(false);
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
+    await preview();
+    await lea.hook('UserPromptSubmit', { prompt: 'מאשרת, אבל תשני' });
+    expect((await lea.approval('send_message', inWords)).permissionDecision).toBe('ask');
 
     const file = path.join(temporaryFolder(), 'תוכנית.txt');
     fs.writeFileSync(file, 'שלב ראשון');
