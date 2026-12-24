@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
-import { RETURN_PATH, SCOPES } from '../adapters/slack-app.ts';
+import { RETURN_PATH } from '../adapters/slack-app.ts';
 import type { Connection } from '../adapters/slack-session.ts';
 import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
 import type { Project, Settings, TeamChat } from '../app/ports.ts';
@@ -19,8 +19,6 @@ const MAX_FORM = 100_000;
 /** A private channel between a person who asks to join and the lead. It belongs to no project, so it is never read. */
 const REQUESTS: RoomKind = { mark: 'team-sync request', name: 'team-request' };
 
-/** Whether she approved more than is needed now, with an earlier version. */
-const isOverPermitted = ({ permissions }: Settings) => !permissions || permissions.asked.some((scope) => !SCOPES.includes(scope));
 
 export interface PanelParts {
   site: string;
@@ -131,13 +129,13 @@ export class Panel {
 
   private async view(action: string, id: string, part: string): Promise<Step> {
     // Reloading the page that follows a button starts over.
-    if (action === 'join' || action === 'leave' || action === 'reconnect') return { goTo: '' };
+    if (action === 'join' || action === 'leave') return { goTo: '' };
     const settings = this.parts.settings();
     this.isReady ||= await this.parts.installer.isInstalled();
     if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };
     const message = this.message;
     this.message = null;
-    if (action === '') return { html: pages.homePage(this.links, { settings, projects: await this.projectStates(settings), message, isOverPermitted: isOverPermitted(settings) }) };
+    if (action === '') return { html: pages.homePage(this.links, { settings, projects: await this.projectStates(settings), message }) };
     if (action === 'ask') return { html: pages.askPage(this.links, await this.others(settings, [])) };
     if (action !== 'project') return {};
     const project = await this.project(id);
@@ -163,11 +161,6 @@ export class Panel {
     }
     const settings = this.parts.settings();
     if (!settings) return {};
-    if (action === 'reconnect') {
-      // Slack adds new approvals to earlier ones, so the earlier one has to end first.
-      await this.parts.leave();
-      return this.join();
-    }
     if (action === 'open') return this.open(settings, form.get('name') ?? '');
     if (action === 'ask') {
       await this.ask(settings, form.get('person') ?? '', newProject(form.get('name') ?? '').name);

@@ -13,7 +13,6 @@ let settings: Settings | null;
 let isInstalled = true;
 let installs = 0;
 let stops = 0;
-let leaves = 0;
 let problem: Error | null = null;
 const [site, notes] = ['C:\\work\\my-site', 'C:\\work\\notes'];
 const conversations = [
@@ -35,7 +34,6 @@ async function open(computer: Computer) {
   installs = 0;
   problem = null;
   stops = 0;
-  leaves = 0;
   links = new ConversationLinks(computer.local, 'T1', (id) => (id.startsWith('p') ? 'chan_1' : null));
   panel = new Panel({
     site: team.site,
@@ -48,7 +46,7 @@ async function open(computer: Computer) {
     links: () => links,
     settings: () => settings,
     remember: async () => (settings = computer.settings),
-    leave: async () => void (settings = null, leaves += 1),
+    leave: async () => void (settings = null),
     stop: () => void (stops += 1),
     chat: () => computer.chat,
     roster: (_, on) => computerOf(team.site, computer.user, on, computer.folder).roster,
@@ -112,21 +110,6 @@ describe('Feature: joining from the window', () => {
     const state = /state=([\w-]+)/.exec(await press('join'))![1]!;
     expect(await (await fetch(new URL(`/slack?error=access_denied&state=${state}`, address))).text()).toContain('החיבור לא אושר');
     expect(settings).toBeNull();
-  });
-
-  it('Given an approval from an earlier version, When she approves again, Then the earlier one ends first and only channels are asked for', async () => {
-    await open(team.rachel);
-    expect(await see()).not.toContain('אישור מחדש');
-    const { permissions: _, ...early } = team.rachel.settings;
-    for (const saved of [early, { ...early, permissions: { asked: ['groups:read', 'im:history'], given: [] } }]) {
-      settings = saved;
-      expect(await see()).toContain('אישור מחדש');
-    }
-    const next = await press('reconnect');
-    expect([leaves, installs]).toEqual([1, 0]);
-    const link = /class="button" href="([^"]+)"/.exec(next)![1]!.replace(/&#(\d+);/g, (_, c: string) => String.fromCharCode(Number(c)));
-    expect(new URL(link).searchParams.get('user_scope')).toBe('chat:write,groups:read,groups:write,groups:history,users:read');
-    expect(await see('reconnect')).toContain('הצטרפות');
   });
 
   it('Given she leaves, Then the window says so and offers to connect again', async () => {

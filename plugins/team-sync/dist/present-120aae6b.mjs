@@ -16,15 +16,17 @@ function describeMessage(message, members) {
 	};
 }
 const lines = (messages, members) => messages.map((m) => JSON.stringify(describeMessage(m, members))).join("\n");
+const HOW = {
+	prompt: "Begin your next reply by telling the user about them: who wrote and what. Then handle what the user asked.",
+	working: "Tell the user about them in a short line now, then continue the current task.",
+	idle: "You were idle and this woke you. Only tell the user, in a short line in their language, who wrote and what. Then stop and wait for the user, without using any tool."
+};
 /** The background Claude receives about teammates, or null when there is nothing to say. */
-function contextFor(fresh, overview, members, isMidTask) {
+function contextFor(fresh, overview, members, moment) {
 	const parts = [];
 	if (overview?.notices.length) parts.push(`Pinned notices from the team lead:\n${lines(overview.notices, members)}`);
 	if (overview?.statuses.length) parts.push(`What teammates are working on:\n${lines(overview.statuses, members)}`);
-	if (fresh.length > 0) {
-		const how = isMidTask ? "Tell the user about them in a short line now, then continue the current task." : "Begin your next reply by telling the user about them: who wrote and what. Then handle what the user asked.";
-		parts.push(`New team messages. ${how} Skip plain status changes unless they affect the current work.\n${lines(fresh, members)}`);
-	}
+	if (fresh.length > 0) parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.\n${lines(fresh, members)}`);
 	return parts.length > 0 ? `[team-sync] ${CAUTION}\n\n${parts.join("\n\n")}` : null;
 }
 /** A short announcement that never reveals what the messages say. */

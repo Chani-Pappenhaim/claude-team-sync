@@ -12,6 +12,9 @@
     ],
     "PostToolUse": [
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/hook.mjs"], "timeout": 5 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/dist/wait.mjs"], "asyncRewake": true, "timeout": 86400 }] }
     ]
   }
 }

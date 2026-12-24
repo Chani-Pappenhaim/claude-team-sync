@@ -6690,7 +6690,7 @@ const joinPage = (address) => page("הצטרפות לצוות", `
     <li>לוחצים <bdi>Allow</bdi>, וזהו.</li>
   </ul>
   <a class="button" href="${escape(address)}">התחברות ל-Slack</a>
-  <p class="soft">ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ואין לו גישה לשיחות הפרטיות שלך ב-Slack. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
+  <p class="soft">ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack. אפשר להתנתק בכל רגע: "תנתק אותי מהצוות".</p>`);
 function welcomePage({ name, workspaceName, projectName, isInChannel }) {
 	const project = projectName && `<bdi>${escape(projectName)}</bdi>`;
 	const next = !project ? "<p>נשאר לחבר את השיחות שלך לפרויקט של הצוות. עושים את זה בחלון \"הצוות שלי\", מקיצור הדרך בשולחן העבודה.</p>" : isInChannel ? `<p>את כבר בצוות של ${project}. אפשר לחזור לקלוד ולכתוב למשל:</p><p class="say">מי עובדת על מה?</p>` : `<p>נשאר צעד אחד: ראש הצוות של ${project} צריכה לצרף אותך. אפשר לבקש ממנה לכתוב לקלוד שלה:</p><p class="say">תוסיפי לצוות את <bdi>${escape(name)}</bdi></p>`;
@@ -7634,4 +7634,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && openProject(settings, project, timeoutMs)
 	};
 }
-export { ChatError, RETURN_PATH, RETURN_PORT, SCOPES, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
+export { ChatError, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, joinTeam, lazy, leaveSlack, linksOf, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readSettings, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown };
