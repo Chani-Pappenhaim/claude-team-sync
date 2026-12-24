@@ -120,7 +120,12 @@ describe('Feature: the bundled plugin', () => {
     expect((await rachel.use('reply', { id: question.id, text: 'כן' })).failed).toBe(false);
     expect((await lea.use('read_messages')).text).toContain('כן');
     expect(await lea.hook('PostToolUse', { agent_id: 'sub' })).toBeNull();
-    expect((await lea.hook('PostToolUse')).hookSpecificOutput.additionalContext).toContain('continue the current task');
+    const { hooks } = JSON.parse(fs.readFileSync('plugins/team-sync/hooks/hooks.json', 'utf8'));
+    expect(hooks.PostToolUse.map((h: { matcher?: string }) => h.matcher)).toEqual([undefined]);
+    const announced = (await Promise.all([1, 2, 3].map(() => lea.hook('PostToolUse')))).filter(Boolean);
+    expect(announced).toHaveLength(1);
+    expect(announced[0].systemMessage).toContain('📬 הודעה חדשה מאת רחל');
+    expect(announced[0].hookSpecificOutput.additionalContext).toContain('continue the current task');
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
 

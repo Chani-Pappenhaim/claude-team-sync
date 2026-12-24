@@ -1,6 +1,6 @@
 import { text } from 'node:stream/consumers';
 import { z } from 'zod';
-import { currentConversation, noteConversation, openTeam, type Team } from './compose.ts';
+import { currentConversation, local, noteConversation, openTeam, type Team } from './compose.ts';
 import { announcement, contextFor } from './present.ts';
 
 const NETWORK_BUDGET_MS = 6000;
@@ -28,7 +28,8 @@ async function run(input: HookInput): Promise<object | null> {
   if (!team?.channel) return null;
   await refresh(team, input.hook_event_name);
   const { inbox, project, roster } = team.channel;
-  const fresh = inbox.take(input.session_id);
+  // Several actions can end together, and each message is announced once.
+  const fresh = await local.exclusive(`showing-${encodeURIComponent(input.session_id)}`, async () => inbox.take(input.session_id));
   const overview = input.hook_event_name === 'SessionStart' ? inbox.overview() : null;
   const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === 'PostToolUse');
   if (!context) return null;

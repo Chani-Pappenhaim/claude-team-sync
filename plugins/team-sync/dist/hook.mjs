@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { _enum, currentConversation, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
+import { _enum, currentConversation, local, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;
@@ -36,7 +36,7 @@ async function run(input) {
 	if (!team?.channel) return null;
 	await refresh(team, input.hook_event_name);
 	const { inbox, project, roster } = team.channel;
-	const fresh = inbox.take(input.session_id);
+	const fresh = await local.exclusive(`showing-${encodeURIComponent(input.session_id)}`, async () => inbox.take(input.session_id));
 	const overview = input.hook_event_name === "SessionStart" ? inbox.overview() : null;
 	const context = contextFor(fresh, overview, roster.known(), input.hook_event_name === "PostToolUse");
 	if (!context) return null;
