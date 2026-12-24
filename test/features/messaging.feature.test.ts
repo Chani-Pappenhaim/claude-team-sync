@@ -10,7 +10,7 @@ describe('Feature: messages between teammates', () => {
     const sent = await team.rachel.messenger.send('message', ['all'], 'שיניתי את <users> & "טבלה"');
     for (const reader of [team.lea, team.sara]) {
       expect(await received(reader)).toEqual([
-        { id: sent.id, author: 'URACHEL', authorName: 'רחל', text: 'שיניתי את <users> & "טבלה"', isPrivate: false, kind: 'message', to: ['all'], replyTo: null, sentAt: sent.sentAt },
+        { id: sent.id, author: 'URACHEL', authorName: 'רחל', text: 'שיניתי את <users> & "טבלה"', isPrivate: false, tagged: [], isForOthers: false, files: [], kind: 'message', to: ['all'], replyTo: null, sentAt: sent.sentAt },
       ]);
     }
     expect(team.slack.channel.messages[0]!.text).toBe('שיניתי את &lt;users&gt; &amp; "טבלה"');

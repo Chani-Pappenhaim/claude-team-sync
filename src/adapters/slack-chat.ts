@@ -1,11 +1,12 @@
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import type { ChatEntry, LocalStore, TeamChat } from '../app/ports.ts';
+import type { Attachment, ChatEntry, LocalStore, TeamChat } from '../app/ports.ts';
+import { MAX_FILE_BYTES, safeName, type SharedFile } from '../core/attachment.ts';
 import type { Channel } from '../core/channel.ts';
-import { ChatError } from '../core/errors.ts';
+import { ChatError, UserError } from '../core/errors.ts';
 import { cleanText, detailsSchema, type Details } from '../core/message.ts';
 import type { Person } from '../core/team.ts';
-import { callSlack, RateLimitError } from './slack-api.ts';
+import { callSlack, downloadFile, RateLimitError, uploadFile } from './slack-api.ts';
 import type { SlackSession } from './slack-session.ts';
 
 const EVENT = 'team_sync';
@@ -23,6 +24,16 @@ const person = z.object({
   is_bot: z.boolean().optional(),
   profile: z.object({ display_name: z.string().optional(), real_name: z.string().optional() }),
 });
+const file = z.object({
+  id: z.string(),
+  name: z.string().nullish(),
+  size: z.number().optional(),
+  mode: z.string().optional(),
+  is_external: z.boolean().optional(),
+  url_private_download: z.string().optional(),
+  url_private: z.string().optional(),
+});
+const GONE = ['tombstone', 'hidden_by_limit'];
 const message = z.object({
   ts: z.string(),
   user: z.string().optional(),
@@ -31,6 +42,7 @@ const message = z.object({
   thread_ts: z.string().optional(),
   reply_count: z.number().optional(),
   latest_reply: z.string().optional(),
+  files: z.array(file).optional(),
   metadata: z.object({ event_type: z.string(), event_payload: z.unknown() }).optional(),
 });
 type SlackMessage = z.infer<typeof message>;
@@ -54,6 +66,13 @@ function toPerson(raw: z.infer<typeof person>): Person | null {
   return { id: raw.id, handle: raw.name, name: raw.profile.display_name || raw.profile.real_name || raw.name };
 }
 
+const toFile = (raw: z.infer<typeof file>): SharedFile => ({
+  id: raw.id,
+  name: safeName(raw.name ?? 'file'),
+  size: raw.size ?? 0,
+  url: raw.is_external ? null : (raw.url_private_download ?? raw.url_private ?? null),
+});
+
 function toEntry(raw: SlackMessage): ChatEntry | null {
   if (!raw.user || !HUMAN_SUBTYPES.includes(raw.subtype)) return null;
   const details = raw.metadata?.event_type === EVENT ? detailsSchema.safeParse(raw.metadata.event_payload).data : undefined;
@@ -63,7 +82,8 @@ function toEntry(raw: SlackMessage): ChatEntry | null {
     text: fromSlackText(raw.text),
     details: details ?? null,
     threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
-    thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ''}` : null,
+    thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ''}:files` : null,
+    files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? '')).map(toFile),
   };
 }
 
@@ -152,6 +172,27 @@ export class SlackChat implements TeamChat {
     });
     const sent = z.object({ ts: z.string(), message: z.object({ user: z.string() }) }).parse(answer);
     return { ts: sent.ts, author: sent.message.user, text, details, threadTs: threadTs ?? null, thread: null };
+  }
+
+  /** The files wait unseen until all of them arrived, and then appear in one message. */
+  async share(conversation: string, { text, files }: { text: string; files: Attachment[] }): Promise<void> {
+    const sent: { id: string; title: string }[] = [];
+    for (const { name, bytes } of files) {
+      const place = z.object({ upload_url: z.string(), file_id: z.string() })
+        .parse(await this.call('files.getUploadURLExternal', { filename: name, length: String(bytes.length) }));
+      await uploadFile(this.parts.site, place.upload_url, bytes);
+      sent.push({ id: place.file_id, title: name });
+    }
+    await this.call('files.completeUploadExternal', { files: JSON.stringify(sent), channel_id: conversation, ...(text && { initial_comment: toSlackText(text) }) });
+  }
+
+  async download({ url, size }: SharedFile): Promise<Uint8Array> {
+    if (!url) throw new UserError('This file is not kept in Slack, so it is not opened here. The user can open it from the message in Slack.');
+    if (size > MAX_FILE_BYTES) throw new UserError('The file is too large to open here. The user can open it in Slack.');
+    const bytes = await downloadFile(this.parts.site, url, await this.parts.session.token(), MAX_FILE_BYTES);
+    // A sign-in or blocking page may come instead of the file.
+    if (size > 0 && bytes.length !== size) throw new UserError('Something else came instead of the file. The content filter may block it. The user can try to open it in Slack.');
+    return bytes;
   }
 
   async remove(conversation: string, ts: string): Promise<void> {

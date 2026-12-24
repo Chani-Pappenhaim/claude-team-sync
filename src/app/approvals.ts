@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { UserError } from '../core/errors.ts';
+import { describeSize } from '../core/attachment.ts';
 import { cleanText, EVERYONE, type MessageKind } from '../core/message.ts';
 import type { Messenger } from './messenger.ts';
-import type { LocalStore, Project } from './ports.ts';
+import type { Attachment, LocalStore, Project } from './ports.ts';
 import type { Roster } from './roster.ts';
 
 const VALID_MS = 24 * 60 * 60_000;
@@ -15,6 +16,7 @@ export interface Draft {
   to: string[];
   /** The answered message. */
   replyTo?: string;
+  files?: Attachment[];
 }
 
 interface Shown {
@@ -44,7 +46,7 @@ export class Approvals {
     local.write(this.nameOf(draft), { to, at: Date.now() } satisfies Shown);
     local.prune('approvals');
     // The text comes last, so that nothing in it can pass for the lines above.
-    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || '(מחיקת הסטטוס)'}`].join('\n');
+    return [`לשלוח ל-Slack? פרויקט ${project.name}`, `אל: ${audience}`, draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(' · ')}` : `סוג: ${KINDS[draft.kind]}`, `נוסח: ${cleanText(draft.text) || (draft.files ? '(בלי טקסט)' : '(מחיקת הסטטוס)')}`].join('\n');
   }
 
   /** Returns the recipients that were shown. Refuses anything that was not shown first. */
@@ -53,13 +55,13 @@ export class Approvals {
     const shown = local.read<Shown>(this.nameOf(draft));
     local.remove(this.nameOf(draft));
     if (!shown || Date.now() - shown.at > VALID_MS) {
-      throw new UserError('Nothing was sent, because the user was not asked to approve this text and these recipients. Ask the user to open a new conversation and try again.');
+      throw new UserError('Nothing was sent, because the user was not asked to approve exactly this content and these recipients. Ask the user to open a new conversation and try again.');
     }
     return shown.to;
   }
 
-  private nameOf({ kind, text, to, replyTo }: Draft): string {
-    const content = JSON.stringify([this.parts.project.id, kind, text, to, replyTo ?? null]);
+  private nameOf({ kind, text, to, replyTo, files }: Draft): string {
+    const content = JSON.stringify([this.parts.project.id, kind, text, to, replyTo ?? null, ...(files ?? []).map((f) => [f.folder, f.name, f.fingerprint])]);
     return `approvals/${createHash('sha256').update(content).digest('hex')}`;
   }
 }

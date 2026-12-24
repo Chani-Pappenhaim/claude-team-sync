@@ -3,7 +3,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 type Params = Record<string, string>;
-export interface FakeMessage { ts: string; user: string; text: string; subtype?: string; thread_ts?: string; metadata?: { event_type: string; event_payload: any } }
+export interface FakeFile { id: string; name: string; size: number; mode?: string; is_external?: boolean; url_private_download?: string }
+export interface FakeMessage { ts: string; user: string; text: string; subtype?: string; thread_ts?: string; files?: FakeFile[]; metadata?: { event_type: string; event_payload: any } }
 interface Conversation { id: string; type: 'private_channel' | 'im' | 'mpim'; name: string; creator: string; created: number; members: string[]; purpose: { value: string; creator: string }; messages: FakeMessage[] }
 
 class Refusal extends Error {}
@@ -24,6 +25,8 @@ export class FakeSlack {
   calls: { method: string; params: Params; user: string }[] = [];
   /** Refuses the next request to a method. */
   refuseNext = new Map<string, string>();
+  /** The content of every file, by its id. */
+  files = new Map<string, { name: string; bytes: Buffer }>();
   tokens = new Map<string, string>();
   pageSize = 200;
   tokenSeconds = 43_200;
@@ -63,6 +66,18 @@ export class FakeSlack {
     return message;
   }
 
+  /** Writes a message with a file as if the person sent it from Slack itself. */
+  typeFile(conversation: Conversation, user: string, name: string, content: string, text = '', more: Partial<FakeFile> = {}): FakeMessage {
+    const id = `F${++this.count}`;
+    this.files.set(id, { name, bytes: Buffer.from(content) });
+    return this.type(conversation, user, text, { subtype: 'file_share', files: [{ ...this.fileInfo(id), ...more }] });
+  }
+
+  private fileInfo(id: string): FakeFile {
+    const { name, bytes } = this.files.get(id)!;
+    return { id, name, size: bytes.length, url_private_download: `${this.address}/files/${id}` };
+  }
+
   direct(...members: string[]): Conversation {
     const sorted = [...members].sort();
     const found = this.conversations.find((c) => c.type !== 'private_channel' && c.members.join() === sorted.join());
@@ -82,9 +97,20 @@ export class FakeSlack {
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse) {
-    let body = '';
-    for await (const chunk of req) body += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const bytes = Buffer.concat(chunks);
+    const body = bytes.toString();
     const url = new URL(req.url!, this.address);
+    const [, place, id = ''] = url.pathname.split('/');
+    if (place === 'upload') {
+      this.files.get(id)!.bytes = bytes;
+      return void res.end('OK');
+    }
+    if (place === 'files') {
+      const isKnown = this.users.some((u) => `Bearer ${u.id}` === req.headers.authorization) || this.tokens.has((req.headers.authorization ?? '').replace('Bearer ', ''));
+      return void (isKnown ? res.end(this.files.get(id)!.bytes) : res.writeHead(302, { location: '/login' }).end());
+    }
     if (url.pathname === '/oauth/v2/authorize') return this.authorize(url.searchParams, res);
     const method = url.pathname.replace('/api/', '');
     const params = Object.fromEntries(new URLSearchParams(body));
@@ -192,6 +218,16 @@ export class FakeSlack {
         const more = { metadata: JSON.parse(p.metadata!), ...(p.thread_ts && { thread_ts: p.thread_ts, subtype: 'thread_broadcast' }) };
         const message = this.type(mine(), user, p.text!, more);
         return { ts: message.ts, message };
+      }
+      case 'files.getUploadURLExternal': {
+        const id = `F${++this.count}`;
+        this.files.set(id, { name: p.filename!, bytes: Buffer.alloc(0) });
+        return { upload_url: `${this.address}/upload/${id}`, file_id: id };
+      }
+      case 'files.completeUploadExternal': {
+        const sent = (JSON.parse(p.files!) as { id: string }[]).map(({ id }) => this.fileInfo(id));
+        this.type(mine(p.channel_id), user, p.initial_comment ?? '', { subtype: 'file_share', files: sent });
+        return { files: sent.map(({ id }) => ({ id })) };
       }
       case 'chat.delete': {
         const c = mine();

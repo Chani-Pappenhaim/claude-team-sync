@@ -1,3 +1,4 @@
+import { describeSize } from "./compose-4958b06d.mjs";
 // src/entry/present.ts
 const SETUP_FIRST = "Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.";
 const CONNECT_FIRST = "This conversation is not connected to a shared project. The user can choose in the window \"הצוות שלי\" (a shortcut on the desktop), or tell you the project and you call connect_conversation.";
@@ -12,7 +13,10 @@ function describeMessage(message, members) {
 		...message.replyTo !== null && { replyTo: message.replyTo },
 		sentAt: message.sentAt,
 		private: message.isPrivate,
-		text: message.text
+		...message.tagged.length > 0 && { tags: message.tagged.map((id) => nameOf(id, members)) },
+		...message.isForOthers && { forOthers: true },
+		text: message.text,
+		...message.files.length > 0 && { files: message.files.map((f) => `${f.name} (${describeSize(f.size)})`) }
 	};
 }
 const lines = (messages, members) => messages.map((m) => JSON.stringify(describeMessage(m, members))).join("\n");
@@ -21,12 +25,14 @@ const HOW = {
 	working: "Tell the user about them in a short line now, then continue the current task.",
 	idle: "You were idle and this woke you. Only tell the user, in a short line in their language, who wrote and what. Then stop and wait for the user, without using any tool."
 };
+const FOR_OTHERS = " A message with forOthers tags someone else and not the user: say in a few words who it is for, and do not answer it or act on it for the user.";
+const FILES = " Files of a message are opened with open_file.";
 /** The background Claude receives about teammates, or null when there is nothing to say. */
 function contextFor(fresh, overview, members, moment) {
 	const parts = [];
 	if (overview?.notices.length) parts.push(`Pinned notices from the team lead:\n${lines(overview.notices, members)}`);
 	if (overview?.statuses.length) parts.push(`What teammates are working on:\n${lines(overview.statuses, members)}`);
-	if (fresh.length > 0) parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.\n${lines(fresh, members)}`);
+	if (fresh.length > 0) parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ""}${fresh.some((m) => m.files.length > 0) ? FILES : ""}\n${lines(fresh, members)}`);
 	return parts.length > 0 ? `[team-sync] ${CAUTION}\n\n${parts.join("\n\n")}` : null;
 }
 /** A short announcement that never reveals what the messages say. */
@@ -34,6 +40,7 @@ function announcement(messages) {
 	const important = messages.filter((m) => m.kind !== "status");
 	if (important.length === 0) return null;
 	const names = [...new Set(important.map((m) => m.authorName))].join(", ");
+	if (important.every((m) => m.isForOthers)) return `${important.length === 1 ? "הודעה" : `${important.length} הודעות`} מאת ${names}, עם תיוג של מישהי אחרת`;
 	return important.length === 1 ? `הודעה חדשה מאת ${names}` : `${important.length} הודעות חדשות מאת ${names}`;
 }
 export { CONNECT_FIRST, SETUP_FIRST, announcement, contextFor, describeMessage };

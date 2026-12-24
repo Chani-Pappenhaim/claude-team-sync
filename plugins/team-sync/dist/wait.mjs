@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { text } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { isWaiting, newsToWakeFor, startWaiting } from "./waiting-b645e628.mjs";
-import { currentConversation, local, object, openTeam, string } from "./compose-481f7032.mjs";
+import { currentConversation, local, object, openTeam, string } from "./compose-4958b06d.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/wait.ts
 const LOOK_EVERY_MS = 2e3;
@@ -38,8 +38,8 @@ async function wait(conversation) {
 			user: settings.user
 		});
 		if (news.length > 0) {
-			inbox.take(conversation);
-			return `📬 ${announcement(news)} (${project.name})\n${contextFor(news, null, roster.known(), "idle")}`;
+			const quiet = inbox.take(conversation).filter((m) => m.isForOthers);
+			return `📬 ${announcement(news)} (${project.name})\n${contextFor([...news, ...quiet], null, roster.known(), "idle")}`;
 		}
 		await setTimeout(LOOK_EVERY_MS);
 	}

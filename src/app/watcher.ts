@@ -24,7 +24,7 @@ export class Watcher {
     const messages = messenger.messages();
     this.seen = new Set(messages.map((m) => m.id));
     if (!seen) return;
-    const fresh = messages.filter((m) => !seen.has(m.id) && m.author !== user && m.kind !== 'status');
+    const fresh = messages.filter((m) => !seen.has(m.id) && m.author !== user && m.kind !== 'status' && !m.isForOthers);
     const unannounced = fresh.filter((m) => local.claim(`notified/${m.id}`));
     if (unannounced.length > 0) this.notify(unannounced);
     local.prune('notified');

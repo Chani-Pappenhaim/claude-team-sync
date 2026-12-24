@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { DownloadFolder } from '../adapters/attachments.ts';
 import { ClaudeInstaller, REPOSITORY } from '../adapters/claude-installer.ts';
 import { claudeProjectOf } from '../adapters/claude-records.ts';
 import { defaultFolder, FileStore } from '../adapters/file-store.ts';
@@ -20,6 +21,7 @@ import { UserError } from '../core/errors.ts';
 const LOCAL_TEST_SITE = /^http:\/\/127\.0\.0\.1:\d+$/;
 
 export const local = new FileStore();
+export const downloads = new DownloadFolder(path.join(defaultFolder(), 'files'));
 export const workspaces = new Workspaces(local, CLIENT_ID);
 export const links = new ConversationLinks(local, claudeProjectOf);
 
@@ -119,6 +121,7 @@ export interface Team {
 
 export interface ProjectTeam {
   settings: Settings;
+  chat: SlackChat;
   project: Project;
   roster: Roster;
   messenger: Messenger;
@@ -131,7 +134,7 @@ export function openProject(settings: Settings, project: Project, timeoutMs?: nu
   const roster = new Roster(context);
   const messenger = new Messenger({ ...context, roster });
   return {
-    settings, project, roster, messenger,
+    settings, chat: context.chat, project, roster, messenger,
     inbox: new Inbox({ messenger, local, settings, project }),
     approvals: new Approvals({ local, project, roster, messenger }),
   };

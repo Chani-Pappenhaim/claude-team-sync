@@ -1,5 +1,6 @@
 import type { Overview } from '../app/inbox.ts';
 import type { TeamMessage } from '../app/messenger.ts';
+import { describeSize } from '../core/attachment.ts';
 import type { Member } from '../core/team.ts';
 
 export const SETUP_FIRST = 'Team sync is not connected on this computer yet. Offer the user to join, then call setup. It needs no details from the user.';
@@ -21,7 +22,10 @@ export function describeMessage(message: TeamMessage, members: Member[]) {
     ...(message.replyTo !== null && { replyTo: message.replyTo }),
     sentAt: message.sentAt,
     private: message.isPrivate,
+    ...(message.tagged.length > 0 && { tags: message.tagged.map((id) => nameOf(id, members)) }),
+    ...(message.isForOthers && { forOthers: true }),
     text: message.text,
+    ...(message.files.length > 0 && { files: message.files.map((f) => `${f.name} (${describeSize(f.size)})`) }),
   };
 }
 
@@ -36,13 +40,16 @@ const HOW: Record<Moment, string> = {
   idle: 'You were idle and this woke you. Only tell the user, in a short line in their language, who wrote and what. Then stop and wait for the user, without using any tool.',
 };
 
+const FOR_OTHERS = ' A message with forOthers tags someone else and not the user: say in a few words who it is for, and do not answer it or act on it for the user.';
+const FILES = ' Files of a message are opened with open_file.';
+
 /** The background Claude receives about teammates, or null when there is nothing to say. */
 export function contextFor(fresh: TeamMessage[], overview: Overview | null, members: Member[], moment: Moment): string | null {
   const parts: string[] = [];
   if (overview?.notices.length) parts.push(`Pinned notices from the team lead:\n${lines(overview.notices, members)}`);
   if (overview?.statuses.length) parts.push(`What teammates are working on:\n${lines(overview.statuses, members)}`);
   if (fresh.length > 0) {
-    parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.\n${lines(fresh, members)}`);
+    parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ''}${fresh.some((m) => m.files.length > 0) ? FILES : ''}\n${lines(fresh, members)}`);
   }
   return parts.length > 0 ? `[team-sync] ${CAUTION}\n\n${parts.join('\n\n')}` : null;
 }
@@ -52,5 +59,6 @@ export function announcement(messages: TeamMessage[]): string | null {
   const important = messages.filter((m) => m.kind !== 'status');
   if (important.length === 0) return null;
   const names = [...new Set(important.map((m) => m.authorName))].join(', ');
+  if (important.every((m) => m.isForOthers)) return `${important.length === 1 ? 'הודעה' : `${important.length} הודעות`} מאת ${names}, עם תיוג של מישהי אחרת`;
   return important.length === 1 ? `הודעה חדשה מאת ${names}` : `${important.length} הודעות חדשות מאת ${names}`;
 }

@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import path from "node:path";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
 import tls from "node:tls";
-import { createHash, randomBytes, randomInt } from "node:crypto";
 import { createServer } from "node:http";
 // node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
@@ -5876,6 +5876,51 @@ function preprocess(fn, schema) {
 		out: schema
 	});
 }
+// src/core/attachment.ts
+const MAX_FILE_BYTES = 20971520;
+const MAX_NAME$1 = 100;
+const SECRET_NAMES = [
+	/^\.env(?!\.(?:example|sample|template)$)/,
+	/[^.]\.env(?:$|\.(?!example$|sample$|template$))/,
+	/\.(?:pem|p8|key|pfx|p12|ppk|kdbx|jks|keystore)$/,
+	/^id_(?:rsa|dsa|ecdsa|ed25519)/,
+	/^\.(?:npmrc|netrc|pgpass|git-credentials|pypirc)$/,
+	/^_netrc$/,
+	/credentials/,
+	/passwords?/,
+	/סיסמ/,
+	/^(?:auth|access)?[-_]?tokens?\./,
+	/service[-_]?account/,
+	/^\.claude\.json$/,
+	/^client_secret/,
+	/^secrets?\./
+];
+const SECRET_FOLDERS = [
+	".ssh",
+	".aws",
+	".azure",
+	".gnupg",
+	".kube",
+	".docker",
+	".claude-team-sync"
+];
+/** Whether a file probably holds passwords or keys, judged by where it is and what it is called. */
+function isSecret(file) {
+	const parts = file.toLowerCase().split(/[\\/]/);
+	const name = parts.pop().split(":")[0].replace(/[. ]+$/, "");
+	return SECRET_NAMES.some((pattern) => pattern.test(name)) || parts.some((folder) => SECRET_FOLDERS.includes(folder));
+}
+/** A name that is safe to show and to save: no folders, hidden characters or characters that change the writing direction. */
+function safeName(raw) {
+	const name = raw.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, "").replace(/[<>:"/\\|?*]/g, "_").replace(/[. ]+$/, "").trim();
+	const { name: stem, ext } = path.parse(name || "file");
+	return stem.slice(0, MAX_NAME$1) + ext.slice(0, 20);
+}
+const isImage = (name) => /\.(?:png|jpe?g|gif|webp|bmp|heic|svg|tiff?)$/i.test(name);
+function describeSize(bytes) {
+	if (bytes < 1024) return `${bytes} B`;
+	return bytes < 1048576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
 // src/core/errors.ts
 /** A problem the user can understand and act on. */
 var UserError = class extends Error {};
@@ -5885,6 +5930,86 @@ var ChatError = class extends UserError {
 	constructor(code, message) {
 		super(message);
 		this.code = code;
+	}
+};
+// src/adapters/attachments.ts
+const KEEP_MS$1 = 2592e6;
+/** Reads a file that the user wants to send. Files that hold passwords or keys are refused. */
+function readAttachment(file) {
+	if (!path.isAbsolute(file)) throw new UserError(`Give the full path of the file, not "${file}".`);
+	if (/^[\\/]{2}/.test(file)) throw new UserError("Files on another computer are not sent. Ask the user to copy the file to this computer first.");
+	const refuse = () => new UserError(`${path.basename(file)} probably holds passwords or keys, so it is not sent. Do not send its content in another way.`);
+	if (isSecret(file)) throw refuse();
+	let real;
+	let size;
+	try {
+		real = fs.realpathSync.native(file);
+		const stat = fs.statSync(real);
+		if (!stat.isFile()) throw new UserError(`${file} is not a file. Folders cannot be sent.`);
+		size = stat.size;
+	} catch (error) {
+		throw error instanceof UserError ? error : new UserError(`The file ${file} could not be opened.`);
+	}
+	if (isSecret(real)) throw refuse();
+	if (size === 0) throw new UserError(`${path.basename(file)} is empty.`);
+	if (size > 20971520) throw new UserError(`${path.basename(file)} is too large. Up to ${MAX_FILE_BYTES / 1024 / 1024} MB can be sent.`);
+	const bytes = fs.readFileSync(real);
+	return {
+		name: safeName(path.basename(real)),
+		folder: path.dirname(real),
+		bytes,
+		fingerprint: createHash("sha256").update(bytes).digest("hex")
+	};
+}
+/** Has Windows warn before it runs or fully opens the file, as with any download. */
+function markAsReceived(file) {
+	if (process.platform !== "win32") return;
+	try {
+		fs.writeFileSync(`${file}:Zone.Identifier`, "[ZoneTransfer]\r\nZoneId=3\r\n");
+	} catch {}
+}
+/** Keeps files that teammates sent in one folder of this computer, for a limited time. */
+var DownloadFolder = class {
+	folder;
+	constructor(folder) {
+		this.folder = folder;
+	}
+	find(id, name) {
+		const target = this.target(id, name);
+		return fs.existsSync(target) ? target : null;
+	}
+	save(id, name, bytes) {
+		fs.mkdirSync(this.folder, {
+			recursive: true,
+			mode: 448
+		});
+		this.prune();
+		const target = this.target(id, name);
+		const temporary = `${target}.${process.pid}.tmp`;
+		fs.writeFileSync(temporary, bytes, { mode: 384 });
+		fs.renameSync(temporary, target);
+		markAsReceived(target);
+		return target;
+	}
+	clear() {
+		fs.rmSync(this.folder, {
+			recursive: true,
+			force: true
+		});
+	}
+	/** The id comes first, so that no sender can choose a name that programs treat in a special way. */
+	target(id, name) {
+		return path.join(this.folder, `${id.replace(/\W/g, "")}-${safeName(name)}`);
+	}
+	/** Removes files that were kept long enough. */
+	prune() {
+		if (!fs.existsSync(this.folder)) return;
+		for (const name of fs.readdirSync(this.folder)) {
+			const file = path.join(this.folder, name);
+			try {
+				if (Date.now() - fs.statSync(file).mtimeMs > KEEP_MS$1) fs.rmSync(file, { force: true });
+			} catch {}
+		}
 	}
 };
 // src/adapters/claude-installer.ts
@@ -6203,7 +6328,9 @@ var app_manifest_default = {
 			"groups:read",
 			"groups:write",
 			"groups:history",
-			"users:read"
+			"users:read",
+			"files:read",
+			"files:write"
 		] },
 		"pkce_enabled": true
 	},
@@ -6234,6 +6361,9 @@ function useSystemCertificates() {
 	isReady = true;
 	tls.setDefaultCACertificates([.../* @__PURE__ */ new Set([...tls.getCACertificates("default"), ...tls.getCACertificates("system")])]);
 }
+const FILES_SITE = "https://files.slack.com";
+const FILE_TIMEOUT_MS = 12e4;
+const UNREACHABLE = "Slack could not be reached. Check the internet connection or the content filter.";
 const RECONNECT = "The connection to Slack has ended. Run the team-sync setup again to reconnect.";
 const REASONS = {
 	invalid_auth: RECONNECT,
@@ -6250,6 +6380,9 @@ const REASONS = {
 	cant_delete_message: "Slack lets only the author or a workspace admin delete this message.",
 	restricted_action: "The settings of this Slack workspace do not allow you to do this. Ask a workspace admin.",
 	cant_kick_from_channel: "Slack does not allow removing this person from the channel.",
+	storage_limit_reached: "This Slack workspace has no room for more files.",
+	file_upload_size_restricted: "This Slack workspace does not allow files of this size.",
+	file_uploads_disabled: "This Slack workspace does not allow sending files.",
 	message_not_found: "This message no longer exists in Slack."
 };
 const envelope = looseObject({
@@ -6281,7 +6414,7 @@ async function callSlack({ site, method, params = {}, token, timeoutMs = 1e4 }) 
 		});
 		body = response.status === 429 ? null : await response.json();
 	} catch {
-		throw new UserError("Slack could not be reached. Check the internet connection or the content filter.");
+		throw new UserError(UNREACHABLE);
 	}
 	if (response.status === 429) throw new RateLimitError((Number(response.headers.get("retry-after")) || 30) * 1e3);
 	const result = envelope.safeParse(body);
@@ -6291,6 +6424,54 @@ async function callSlack({ site, method, params = {}, token, timeoutMs = 1e4 }) 
 		throw new ChatError(code, REASONS[code] ?? `Slack refused the request (${code}).`);
 	}
 	return result.data;
+}
+/** Refuses any address outside Slack's own file site, so that nothing leads the connection or a file elsewhere. */
+function fileAddress(site, address) {
+	const url = URL.canParse(address) ? new URL(address) : null;
+	if (!url || url.origin !== (site === "https://slack.com" ? FILES_SITE : site)) throw new UserError("This file is not kept in Slack, so it is not opened here. The user can open it from the message in Slack.");
+	return url;
+}
+async function exchangeFile(url, init) {
+	useSystemCertificates();
+	try {
+		return await fetch(url, {
+			...init,
+			redirect: "manual",
+			signal: AbortSignal.timeout(FILE_TIMEOUT_MS)
+		});
+	} catch {
+		throw new UserError(UNREACHABLE);
+	}
+}
+async function uploadFile(site, address, bytes) {
+	const response = await exchangeFile(fileAddress(site, address), {
+		method: "POST",
+		headers: { "content-type": "application/octet-stream" },
+		body: new Uint8Array(bytes)
+	});
+	await response.body?.cancel();
+	if (response.status !== 200) throw new UserError(`The file was not sent. Slack or the content filter refused it (${response.status}).`);
+}
+/** Brings a file, giving up as soon as it is larger than allowed. */
+async function downloadFile(site, address, token, maxBytes) {
+	const response = await exchangeFile(fileAddress(site, address), { headers: { authorization: `Bearer ${token}` } });
+	if (response.status !== 200 || !response.body) {
+		await response.body?.cancel();
+		throw new UserError(`The file could not be opened. Slack or the content filter refused it (${response.status}).`);
+	}
+	const parts = [];
+	let size = 0;
+	try {
+		for await (const part of response.body) {
+			size += part.length;
+			if (size > maxBytes) break;
+			parts.push(part);
+		}
+	} catch {
+		throw new UserError(UNREACHABLE);
+	}
+	if (size > maxBytes) throw new UserError("The file is too large to open here. The user can open it in Slack.");
+	return Buffer.concat(parts);
 }
 const MAX_TEXT = 4e3;
 /** What the plugin records on a message beside its visible text. */
@@ -6368,6 +6549,16 @@ const person = object({
 		real_name: string().optional()
 	})
 });
+const file = object({
+	id: string(),
+	name: string().nullish(),
+	size: number().optional(),
+	mode: string().optional(),
+	is_external: boolean().optional(),
+	url_private_download: string().optional(),
+	url_private: string().optional()
+});
+const GONE = ["tombstone", "hidden_by_limit"];
 const message = object({
 	ts: string(),
 	user: string().optional(),
@@ -6376,6 +6567,7 @@ const message = object({
 	thread_ts: string().optional(),
 	reply_count: number().optional(),
 	latest_reply: string().optional(),
+	files: array(file).optional(),
 	metadata: object({
 		event_type: string(),
 		event_payload: unknown()
@@ -6400,6 +6592,12 @@ function toPerson(raw) {
 		name: raw.profile.display_name || raw.profile.real_name || raw.name
 	};
 }
+const toFile = (raw) => ({
+	id: raw.id,
+	name: safeName(raw.name ?? "file"),
+	size: raw.size ?? 0,
+	url: raw.is_external ? null : raw.url_private_download ?? raw.url_private ?? null
+});
 function toEntry(raw) {
 	if (!raw.user || !HUMAN_SUBTYPES.includes(raw.subtype)) return null;
 	const details = raw.metadata?.event_type === EVENT ? detailsSchema.safeParse(raw.metadata.event_payload).data : void 0;
@@ -6409,7 +6607,8 @@ function toEntry(raw) {
 		text: fromSlackText(raw.text),
 		details: details ?? null,
 		threadTs: raw.thread_ts && raw.thread_ts !== raw.ts ? raw.thread_ts : null,
-		thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ""}` : null
+		thread: raw.reply_count ? `${raw.reply_count}:${raw.latest_reply ?? ""}:files` : null,
+		files: (raw.files ?? []).filter((f) => !GONE.includes(f.mode ?? "")).map(toFile)
 	};
 }
 const toEntries = (raw) => raw.map(toEntry).filter((e) => e !== null);
@@ -6533,6 +6732,36 @@ var SlackChat = class {
 			threadTs: threadTs ?? null,
 			thread: null
 		};
+	}
+	/** The files wait unseen until all of them arrived, and then appear in one message. */
+	async share(conversation, { text, files }) {
+		const sent = [];
+		for (const { name, bytes } of files) {
+			const place = object({
+				upload_url: string(),
+				file_id: string()
+			}).parse(await this.call("files.getUploadURLExternal", {
+				filename: name,
+				length: String(bytes.length)
+			}));
+			await uploadFile(this.parts.site, place.upload_url, bytes);
+			sent.push({
+				id: place.file_id,
+				title: name
+			});
+		}
+		await this.call("files.completeUploadExternal", {
+			files: JSON.stringify(sent),
+			channel_id: conversation,
+			...text && { initial_comment: toSlackText(text) }
+		});
+	}
+	async download({ url, size }) {
+		if (!url) throw new UserError("This file is not kept in Slack, so it is not opened here. The user can open it from the message in Slack.");
+		if (size > 20971520) throw new UserError("The file is too large to open here. The user can open it in Slack.");
+		const bytes = await downloadFile(this.parts.site, url, await this.parts.session.token(), MAX_FILE_BYTES);
+		if (size > 0 && bytes.length !== size) throw new UserError("Something else came instead of the file. The content filter may block it. The user can try to open it in Slack.");
+		return bytes;
 	}
 	async remove(conversation, ts) {
 		await this.call("chat.delete", {
@@ -6976,8 +7205,8 @@ var Approvals = class {
 		return [
 			`לשלוח ל-Slack? פרויקט ${project.name}`,
 			`אל: ${audience}`,
-			`סוג: ${KINDS[draft.kind]}`,
-			`נוסח: ${cleanText(draft.text) || "(מחיקת הסטטוס)"}`
+			draft.files ? `קבצים: ${draft.files.map((f) => `${f.name} (${describeSize(f.bytes.length)}, מתוך ${f.folder})`).join(" · ")}` : `סוג: ${KINDS[draft.kind]}`,
+			`נוסח: ${cleanText(draft.text) || (draft.files ? "(בלי טקסט)" : "(מחיקת הסטטוס)")}`
 		].join("\n");
 	}
 	/** Returns the recipients that were shown. Refuses anything that was not shown first. */
@@ -6985,16 +7214,21 @@ var Approvals = class {
 		const { local } = this.parts;
 		const shown = local.read(this.nameOf(draft));
 		local.remove(this.nameOf(draft));
-		if (!shown || Date.now() - shown.at > VALID_MS) throw new UserError("Nothing was sent, because the user was not asked to approve this text and these recipients. Ask the user to open a new conversation and try again.");
+		if (!shown || Date.now() - shown.at > VALID_MS) throw new UserError("Nothing was sent, because the user was not asked to approve exactly this content and these recipients. Ask the user to open a new conversation and try again.");
 		return shown.to;
 	}
-	nameOf({ kind, text, to, replyTo }) {
+	nameOf({ kind, text, to, replyTo, files }) {
 		const content = JSON.stringify([
 			this.parts.project.id,
 			kind,
 			text,
 			to,
-			replyTo ?? null
+			replyTo ?? null,
+			...(files ?? []).map((f) => [
+				f.folder,
+				f.name,
+				f.fingerprint
+			])
 		]);
 		return `approvals/${createHash("sha256").update(content).digest("hex")}`;
 	}
@@ -7210,6 +7444,26 @@ function resolveRecipients(members, recipients, sender) {
 function requireLead(members, id, action) {
 	if (!members.find((m) => m.id === id)?.isLead) throw new UserError(`Only a team lead can ${action}.`);
 }
+const EVERYONE_TAGS = /@(?:channel|here|everyone|subteam)(?![\p{L}\p{N}_])/u;
+/** The teammates a text tags with @, or an empty list when it tags nobody or everybody. */
+function taggedIn(text, members) {
+	if (EVERYONE_TAGS.test(text)) return [];
+	const names = members.flatMap((member) => [
+		member.name,
+		member.handle,
+		member.id
+	].map((name) => ({
+		name,
+		member
+	}))).sort((a, b) => b.name.length - a.name.length);
+	const found = /* @__PURE__ */ new Set();
+	for (const { index } of text.matchAll(/(?<![A-Za-z0-9_.])@/g)) {
+		const rest = text.slice(index + 1);
+		const match = names.find(({ name }) => rest.toLowerCase().startsWith(name.toLowerCase()) && !/^[\p{L}\p{N}_]/u.test(rest.slice(name.length)));
+		if (match) for (const { member } of names.filter(({ name }) => same(name, match.name))) found.add(member);
+	}
+	return [...found];
+}
 // src/app/conversations.ts
 const HISTORY_MS = 2592e6;
 const FIRST_LIMIT = 500;
@@ -7384,6 +7638,22 @@ var Messenger = class {
 		}, checked);
 		return this.post(kind, await this.openRoom(to), checked);
 	}
+	/** Sends files, with or without a text, as one message. */
+	async sendFiles(recipients, text, files) {
+		const to = await this.recipients(recipients);
+		const { id, people } = isForEveryone(to) ? {
+			id: await this.context.roster.channelId(),
+			people: null
+		} : await this.openRoom(to);
+		await this.context.chat.share(id, {
+			text: cleanText(text) && this.check(text),
+			files
+		});
+		await this.conversations.update(id, people).catch(() => {});
+	}
+	async filesOf(id) {
+		return (await this.find(id)).entry.files ?? [];
+	}
 	/** Answers where the original was written: privately when it was private, and to everyone otherwise. */
 	async reply(id, text) {
 		const { conversation, people, entry } = await this.find(id);
@@ -7429,7 +7699,9 @@ var Messenger = class {
 	/** Everything this person may see in this project, oldest first, from the local copy. */
 	messages() {
 		const members = this.context.roster.known();
-		return this.conversations.all().map((located) => this.describe(located, members));
+		const all = this.conversations.all();
+		const authors = new Map(all.map((l) => [idOf(l), l.entry.author]));
+		return all.map((located) => this.describe(located, members, authors));
 	}
 	async find(id) {
 		const known = () => this.conversations.all().find((l) => idOf(l) === id);
@@ -7465,7 +7737,7 @@ var Messenger = class {
 			entry
 		}, roster.known());
 	}
-	describe(located, members) {
+	describe(located, members, authors = /* @__PURE__ */ new Map()) {
 		const { conversation, people, entry } = located;
 		const details = entry.details?.project === this.context.project.id ? entry.details : null;
 		const author = members.find((m) => m.id === entry.author);
@@ -7474,16 +7746,25 @@ var Messenger = class {
 			const mentioned = members.find((m) => m.id === id);
 			return mentioned ? `@${mentioned.name}` : all;
 		});
+		const text = details?.isCleared ? "" : names(details ? removeLabel(entry.text) : entry.text);
+		const tagged = taggedIn(entry.text, members).map((m) => m.id).filter((id) => id !== entry.author);
+		const replyTo = details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`);
+		const { user } = this.context.settings;
+		const isAddressed = people !== null && kind === "task" || replyTo !== null && authors.get(replyTo) === user;
+		const calledUpon = tagged.filter((id) => !people || people.includes(id));
 		return {
 			id: idOf(located),
 			kind: LEAD_KINDS.includes(kind) && !author?.isLead ? "message" : kind,
 			author: entry.author,
 			authorName: author?.name ?? entry.author,
 			to: people ? people.filter((id) => id !== entry.author) : ["all"],
-			replyTo: details?.replyTo ?? (entry.threadTs && `${conversation}-${entry.threadTs}`),
+			replyTo,
 			sentAt: (/* @__PURE__ */ new Date(secondsOf(entry.ts) * 1e3)).toISOString(),
-			text: details?.isCleared ? "" : names(details ? removeLabel(entry.text) : entry.text),
-			isPrivate: people !== null
+			text,
+			isPrivate: people !== null,
+			tagged,
+			isForOthers: calledUpon.length > 0 && !calledUpon.includes(user) && !isAddressed,
+			files: entry.files ?? []
 		};
 	}
 	get roomKind() {
@@ -7639,6 +7920,7 @@ var Roster = class {
 // src/entry/compose.ts
 const LOCAL_TEST_SITE = /^http:\/\/127\.0\.0\.1:\d+$/;
 const local = new FileStore();
+const downloads = new DownloadFolder(path.join(defaultFolder(), "files"));
 const workspaces = new Workspaces(local, CLIENT_ID);
 const links = new ConversationLinks(local, claudeProjectOf);
 const installer = new ClaudeInstaller({
@@ -7763,6 +8045,7 @@ function openProject(settings, project, timeoutMs) {
 	});
 	return {
 		settings,
+		chat: context.chat,
 		project,
 		roster,
 		messenger,
@@ -7791,4 +8074,4 @@ async function openTeam(conversation, timeoutMs) {
 		channel: project && settings ? openProject(settings, project, timeoutMs) : null
 	};
 }
-export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, discriminatedUnion, escape, folderKey, installer, intersection, isClientId, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };
+export { CLIENT_ID, COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PATH, RETURN_PORT, UserError, ZodISODateTime, _enum, _isoDateTime, _null, addLabel, any, array, boolean, claudeProjectIn, clone, currentConversation, describeSize, discriminatedUnion, downloads, escape, folderKey, installer, intersection, isClientId, isImage, joinTeam, lazy, leaveSlack, links, literal, local, looseObject, newProject, noteConversation, number, object, openChat, openProject, openRoom, openTeam, openWindowsBrowser, optional, page, prepareSignIn, preprocess, projectsIn, readAttachment, record, recordsFolder, remember, safeParse, show, site, string, testBrowser, toJSONSchema, union, unknown, workspaces };

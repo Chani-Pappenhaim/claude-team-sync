@@ -11,7 +11,9 @@
         "groups:read",
         "groups:write",
         "groups:history",
-        "users:read"
+        "users:read",
+        "files:read",
+        "files:write"
       ]
     },
     "pkce_enabled": true

@@ -16,11 +16,11 @@ export const stopWaiting = (local: LocalStore, conversation: string) => local.re
 export const isWaiting = (local: LocalStore, conversation: string, wait: string) =>
   local.read<{ wait: string }>(nameOf(conversation))?.wait === wait;
 
-/** Messages worth waking an idle conversation for. Each one wakes a single conversation on this computer. */
+/** Messages worth waking an idle conversation for. One that tags only others waits until the user writes. Each one wakes a single conversation on this computer. */
 export function newsToWakeFor({ messenger, inbox, local, user }: { messenger: Messenger; inbox: Inbox; local: LocalStore; user: string }): TeamMessage[] {
   const shown = inbox.shown();
   if (!shown) return [];
-  const fresh = messenger.messages().filter((m) => !shown.has(m.id) && m.author !== user && m.kind !== 'status');
+  const fresh = messenger.messages().filter((m) => !shown.has(m.id) && m.author !== user && m.kind !== 'status' && !m.isForOthers);
   const unclaimed = fresh.filter((m) => local.claim(`woken/${m.id}`));
   local.prune('woken');
   return unclaimed;

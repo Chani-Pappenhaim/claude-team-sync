@@ -31,8 +31,8 @@ async function wait(conversation: string): Promise<string | null> {
     const { messenger, inbox, roster, project, settings } = team.channel;
     const news = newsToWakeFor({ messenger, inbox, local, user: settings.user });
     if (news.length > 0) {
-      inbox.take(conversation);
-      return `📬 ${announcement(news)} (${project.name})\n${contextFor(news, null, roster.known(), 'idle')}`;
+      const quiet = inbox.take(conversation).filter((m) => m.isForOthers);
+      return `📬 ${announcement(news)} (${project.name})\n${contextFor([...news, ...quiet], null, roster.known(), 'idle')}`;
     }
     await sleep(LOOK_EVERY_MS);
   }
