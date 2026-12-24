@@ -13,6 +13,15 @@ const pathOf = ({ clientId, workspaceName }) => `${clientId}/${encodeURIComponen
 const invitationLink = (invitation) => `${PAGE}#${pathOf(invitation)}`;
 /** The address of an invitation inside the window. */
 const invitationPath = (invitation) => `invite/${pathOf(invitation)}`;
+/** Reads what a person pasted: the whole invitation link, or only the client id. */
+function readPasted(text) {
+	const pasted = text.trim();
+	if (isClientId(pasted)) return {
+		clientId: pasted,
+		workspaceName: ""
+	};
+	return pasted.startsWith(`${PAGE}#`) ? readInvitation(`team-sync://join/${pasted.slice(53)}`) : null;
+}
 /** Reads the address that the invitation page opens. Any site can open such an address, so anything unusual is refused. */
 function readInvitation(address) {
 	const [, clientId, encoded] = /^team-sync:(?:\/\/)?join\/([\d.]+)\/([^/?#\s"]*)\/?$/.exec(address) ?? [];
@@ -142,11 +151,13 @@ const note = (text) => text ? `<p class="note" role="status">${escape(text)}</p>
 const name = (text) => `<bdi>${escape(text)}</bdi>`;
 /** The question is read aloud together with the choices. */
 const people = (question, list, type) => `<fieldset class="people"><legend>${question}</legend>${list.map((p) => `<label><input type="${type}" name="person" value="${escape(p.id)}"${type === "radio" ? " required" : ""}> <span>${name(p.name)}</span></label>`).join("")}</fieldset>`;
-const startPage = ({ root }, isUpdate) => page(isUpdate ? "יש גרסה חדשה" : "הצטרפות לצוות", `
+/** Joins with a link that was copied from a message, for when the link itself does not open. */
+const pasteLink = ({ root }) => form(`${root}/add`, "<label class=\"field\">קיבלת קישור הצטרפות? מדביקים אותו כאן<input name=\"client\" required autocomplete=\"off\" dir=\"ltr\"></label><button class=\"quiet\">הצטרפות עם הקישור</button>");
+const startPage = (links, isUpdate, problem = null) => page(isUpdate ? "יש גרסה חדשה" : "הצטרפות לצוות", `${note(problem)}
   <p>${isUpdate ? "לחיצה אחת מעדכנת את תיאום הצוות בקלוד." : "לחיצה אחת מתקינה את תיאום הצוות בקלוד ומחברת אותך ל-Slack."}</p>
-  ${form(`${root}/join`, `<button class="button">${isUpdate ? "עדכון" : "הצטרפות"}</button>`)}
+  ${form(`${links.root}/join`, `<button class="button">${isUpdate ? "עדכון" : "הצטרפות"}</button>`)}
   <p class="soft">זה לוקח בערך חצי דקה. ההודעות נשלחות בשמך. התוסף קורא רק ערוצים שהוא פתח, ולא את השיחות הפרטיות שלך ב-Slack.</p>
-  ${isUpdate ? "" : "<p class=\"soft\">קיבלת קישור הצטרפות? חוזרים לדף שלו ולוחצים שם שוב \"הצטרפות\".</p>"}`);
+  ${isUpdate ? "" : pasteLink(links)}`);
 /** What a person sees after pressing an invitation link. */
 const invitePage = ({ root }, { clientId, workspaceName }) => page("הצטרפות לצוות", `
   <p>הוזמנת לסביבת Slack: <strong>${name(workspaceName || "בלי שם")}</strong></p>
@@ -155,7 +166,8 @@ const invitePage = ({ root }, { clientId, workspaceName }) => page("הצטרפו
   <p class="soft"><a class="quiet" href="${root}/">ביטול</a></p>`);
 /** Guides the first person of another workspace. */
 const addWorkspacePage = (links, workspaces, problem) => page("סביבת Slack נוספת", `<div class="top">${greeting(workspaces[0]?.name ?? "")}</div>${tabs(links, workspaces, null)}${note(problem)}
-  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על קישור ההצטרפות שקיבלת, ולא צריך כלום מכאן. אם הלחיצה לא פותחת כלום, מורידים ומפעילים את ההתקנה מאותו דף.</p>
+  <p>הוזמנת לסביבה שכבר עובדים בה? לוחצים על הקישור שקיבלת. אם הוא לא נפתח, מדביקים אותו כאן.</p>
+  ${pasteLink(links)}
   <p>את הראשונה בסביבה? עושים את זה פעם אחת:</p>
   <ol class="steps">
     <li>פותחים את Slack, בוחרים את הסביבה ולוחצים <bdi>Next</bdi> ואז <bdi>Create</bdi>. הכול כבר ממולא.<br><a class="quiet" href="${escape(NEW_APP_PAGE)}" target="_blank" rel="noopener">פתיחת Slack</a></li>
@@ -165,7 +177,7 @@ const addWorkspacePage = (links, workspaces, problem) => page("סביבת Slack 
   <p class="soft">המזהה הזה אינו סיסמה. את <bdi>Client Secret</bdi> לא מעתיקים ולא שולחים לאף אחת.</p>`);
 /** The link that lets others join this workspace with one press. */
 const invitationPage = (links, { clientId, workspaceName }) => page("קישור הצטרפות", `
-  <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות".</p>
+  <p>שולחים את הקישור לבנות שחברות ב-${name(workspaceName)}. הן לוחצות עליו, ואז "הצטרפות". אם הקישור לא נפתח אצלן, מדביקים אותו בחלון "הצוות שלי".</p>
   <label class="field">הקישור<input id="link" readonly dir="ltr" value="${escape(invitationLink({
 	clientId,
 	workspaceName
@@ -361,7 +373,7 @@ var Panel = class {
 		}
 		this.isReady ||= await this.parts.installer.isInstalled();
 		const [first] = workspaces;
-		if (!first || !this.isReady) return { html: startPage(this.linksIn(null), first !== void 0) };
+		if (!first || !this.isReady) return { html: startPage(this.linksIn(null), first !== void 0, this.takeMessage()) };
 		if (action === "add") return { html: addWorkspacePage(this.linksIn(null), workspaces, this.takeMessage()) };
 		if (action === "") return { goTo: `w/${first.workspace}/` };
 		if (action !== "w") return {};
@@ -402,10 +414,10 @@ var Panel = class {
 	async act([action = "", id = "", ...rest], form) {
 		if (action === "join") return this.join(id || null);
 		if (action === "add") {
-			const clientId = (form.get("client") ?? "").trim();
-			return isClientId(clientId) ? this.join(clientId) : {
+			const invitation = readPasted(form.get("client") ?? "");
+			return invitation ? this.join(invitation.clientId) : {
 				goTo: "add",
-				message: "זה לא נראה כמו Client ID. הוא מורכב משני מספרים עם נקודה ביניהם."
+				message: "זה לא נראה כמו קישור הצטרפות או Client ID. מעתיקים אותו שוב, בשלמותו."
 			};
 		}
 		if (action === "stop") {

@@ -366,8 +366,16 @@ describe('Feature: several Slack workspaces', () => {
     const link = /href="(https:&#47;&#47;|https:\/\/)(api\.slack\.com[^"]+)"/.exec(page)![2]!.replace(/&#(\d+);/g, (_, c: string) => String.fromCharCode(Number(c)));
     const { oauth_config: wanted } = JSON.parse(new URL(`https://${link}`).searchParams.get('manifest_json')!);
     expect(wanted.scopes.user).toEqual(['chat:write', 'groups:read', 'groups:write', 'groups:history', 'users:read']);
-    expect(await press('add', [['client', 'xoxp-secret']])).toContain('זה לא נראה כמו Client ID');
+    expect(await press('add', [['client', 'xoxp-secret']])).toContain('זה לא נראה כמו קישור');
     expect(await press('add', [['client', ' 55555.66666 ']])).toContain('client_id=55555.66666');
+  });
+
+  it('Given a link that does not open, When a new person pastes it in the window, Then she joins that workspace, and a link of another site is refused', async () => {
+    [settings, more] = [null, []];
+    expect(await see()).toContain('קיבלת קישור הצטרפות?');
+    const link = invitationLink({ clientId: shopClient, workspaceName: 'לקוחות <ב>' });
+    expect(await press('add', [['client', ` ${link} `]])).toContain(`client_id=${shopClient}`);
+    expect(await press('add', [['client', link.replace('github', 'evil')]])).toContain('זה לא נראה כמו קישור');
   });
 
   it('Given an invitation link, When she presses it, Then one button joins that workspace', async () => {

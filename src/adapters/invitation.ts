@@ -17,6 +17,13 @@ export const invitationLink = (invitation: Invitation) => `${PAGE}#${pathOf(invi
 /** The address of an invitation inside the window. */
 export const invitationPath = (invitation: Invitation) => `invite/${pathOf(invitation)}`;
 
+/** Reads what a person pasted: the whole invitation link, or only the client id. */
+export function readPasted(text: string): Invitation | null {
+  const pasted = text.trim();
+  if (isClientId(pasted)) return { clientId: pasted, workspaceName: '' };
+  return pasted.startsWith(`${PAGE}#`) ? readInvitation(`team-sync://join/${pasted.slice(PAGE.length + 1)}`) : null;
+}
+
 /** Reads the address that the invitation page opens. Any site can open such an address, so anything unusual is refused. */
 export function readInvitation(address: string): Invitation | null {
   const [, clientId, encoded] = /^team-sync:(?:\/\/)?join\/([\d.]+)\/([^/?#\s"]*)\/?$/.exec(address) ?? [];

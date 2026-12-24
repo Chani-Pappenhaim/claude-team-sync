@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
+import { readPasted } from '../adapters/invitation.ts';
 import { CLIENT_ID, isClientId, RETURN_PATH } from '../adapters/slack-app.ts';
 import type { Connection } from '../adapters/slack-session.ts';
 import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
@@ -139,7 +140,7 @@ export class Panel {
     }
     this.isReady ||= await this.parts.installer.isInstalled();
     const [first] = workspaces;
-    if (!first || !this.isReady) return { html: pages.startPage(this.linksIn(null), first !== undefined) };
+    if (!first || !this.isReady) return { html: pages.startPage(this.linksIn(null), first !== undefined, this.takeMessage()) };
     if (action === 'add') return { html: pages.addWorkspacePage(this.linksIn(null), workspaces, this.takeMessage()) };
     if (action === '') return { goTo: `w/${first.workspace}/` };
     if (action !== 'w') return {};
@@ -175,8 +176,8 @@ export class Panel {
   private async act([action = '', id = '', ...rest]: string[], form: URLSearchParams): Promise<Step> {
     if (action === 'join') return this.join(id || null);
     if (action === 'add') {
-      const clientId = (form.get('client') ?? '').trim();
-      return isClientId(clientId) ? this.join(clientId) : { goTo: 'add', message: 'זה לא נראה כמו Client ID. הוא מורכב משני מספרים עם נקודה ביניהם.' };
+      const invitation = readPasted(form.get('client') ?? '');
+      return invitation ? this.join(invitation.clientId) : { goTo: 'add', message: 'זה לא נראה כמו קישור הצטרפות או Client ID. מעתיקים אותו שוב, בשלמותו.' };
     }
     if (action === 'stop') {
       setImmediate(this.parts.stop);
