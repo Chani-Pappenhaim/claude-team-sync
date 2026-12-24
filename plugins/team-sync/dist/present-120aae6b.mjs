@@ -24,8 +24,10 @@ const lines = (messages, members) => messages.map((m) => JSON.stringify(describe
 const HOW = {
 	prompt: "Begin your next reply by telling the user about them: who wrote and what. Then handle what the user asked.",
 	working: "Tell the user about them in a short line now, then continue the current task.",
-	idle: "You were idle and this woke you. Only tell the user, in a short line in their language, who wrote and what. Then stop and wait for the user, without using any tool."
+	idle: "You were idle and this woke you. Only tell the user, in a short line in their language, who wrote and what. Then stop and wait for the user. Use no tool, except one that posts to the user as described next."
 };
+/** In some conversations the user sees only what a posting tool sends, and not Claude's own text. */
+const WHERE = " If the user sees only what you post with a tool, such as a reply in a project thread, post the line there with that tool, once. When other people can read there too, post only who wrote, without what a private message says.";
 const FOR_OTHERS = " A message with forOthers tags someone else and not the user: say in a few words who it is for, and do not answer it or act on it for the user.";
 const EDITED = " A message with editedAt was changed after it was sent. If the user already saw it, tell her what it says now.";
 const FILES = " Files of a message are opened with open_file.";
@@ -34,7 +36,7 @@ function contextFor(fresh, overview, members, moment) {
 	const parts = [];
 	if (overview?.notices.length) parts.push(`Pinned notices from the team lead:\n${lines(overview.notices, members)}`);
 	if (overview?.statuses.length) parts.push(`What teammates are working on:\n${lines(overview.statuses, members)}`);
-	if (fresh.length > 0) parts.push(`New team messages. ${HOW[moment]} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ""}${fresh.some((m) => m.files.length > 0) ? FILES : ""}${fresh.some((m) => m.editedAt !== null) ? EDITED : ""}\n${lines(fresh, members)}`);
+	if (fresh.length > 0) parts.push(`New team messages. ${HOW[moment]}${WHERE} Skip plain status changes unless they affect the current work.${fresh.some((m) => m.isForOthers) ? FOR_OTHERS : ""}${fresh.some((m) => m.files.length > 0) ? FILES : ""}${fresh.some((m) => m.editedAt !== null) ? EDITED : ""}\n${lines(fresh, members)}`);
 	return parts.length > 0 ? `[team-sync] ${CAUTION}\n\n${parts.join("\n\n")}` : null;
 }
 /** A short announcement that never reveals what the messages say. */
