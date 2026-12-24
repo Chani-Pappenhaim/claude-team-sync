@@ -20,6 +20,8 @@ export interface TeamMessage {
   to: string[];
   replyTo: string | null;
   sentAt: string;
+  /** When its text was last changed, or null. */
+  editedAt: string | null;
   text: string;
   isPrivate: boolean;
   /** Teammates that the text tags. */
@@ -98,12 +100,33 @@ export class Messenger {
   /** Answers where the original was written: privately when it was private, and to everyone otherwise. */
   async reply(id: string, text: string): Promise<TeamMessage> {
     const { conversation, people, entry } = await this.find(id);
-    if (people && (await this.context.chat.memberIds(conversation)).sort().join() !== people.join()) {
-      await this.sync();
-      throw new UserError('Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.');
-    }
+    await this.checkPeople(conversation, people);
     const thread = { threadTs: entry.threadTs ?? entry.ts, replyTo: id };
     return this.post('answer', { id: conversation, people }, this.check(text), thread);
+  }
+
+  /** The current text of the person's own message, if it can be edited. */
+  async editable(id: string): Promise<string> {
+    const located = await this.find(id);
+    const { entry } = located;
+    if (entry.author !== this.context.settings.user) throw new UserError('Only the author can edit a message. This one was written by someone else.');
+    if (entry.details?.kind === 'status') throw new UserError('A status is changed with set_status.');
+    if (entry.files?.length) throw new UserError('A message with files cannot be edited here. The user can edit it in Slack, or delete it and send it again.');
+    return this.describe(located, this.context.roster.known()).text;
+  }
+
+  /** Changes the text of the person's own message. Its kind and recipients stay. */
+  async edit(id: string, rawText: string): Promise<TeamMessage> {
+    await this.editable(id);
+    const located = await this.find(id);
+    const { conversation, people, entry } = located;
+    const { chat, project, roster } = this.context;
+    await this.checkPeople(conversation, people);
+    const { details } = entry;
+    const text = details?.project === project.id ? addLabel(this.check(rawText), details.kind, people && project.name) : this.check(rawText);
+    const changed = { ...entry, text, editedAt: await chat.edit(conversation, entry.ts, text) };
+    this.conversations.replace(conversation, changed);
+    return this.describe({ ...located, entry: changed }, roster.known());
   }
 
   /** An empty text clears the status. */
@@ -150,6 +173,13 @@ export class Messenger {
     return found;
   }
 
+  /** Refuses to write in a private channel that other people joined or left since the user was shown who is there. */
+  private async checkPeople(conversation: string, people: string[] | null): Promise<void> {
+    if (!people || (await this.context.chat.memberIds(conversation)).sort().join() === people.join()) return;
+    await this.sync();
+    throw new UserError('Nothing was sent, because the people in this private channel have changed. Show the user who is in it now and ask again.');
+  }
+
   private check(rawText: string): string {
     const text = cleanText(rawText);
     if (!text) throw new UserError('The message is empty.');
@@ -193,6 +223,7 @@ export class Messenger {
       to: people ? people.filter((id) => id !== entry.author) : [EVERYONE],
       replyTo,
       sentAt: new Date(secondsOf(entry.ts) * 1000).toISOString(),
+      editedAt: entry.editedAt ? new Date(Number(entry.editedAt) * 1000).toISOString() : null,
       text,
       isPrivate: people !== null,
       tagged,

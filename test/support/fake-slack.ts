@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 
 type Params = Record<string, string>;
 export interface FakeFile { id: string; name: string; size: number; mode?: string; is_external?: boolean; url_private_download?: string }
-export interface FakeMessage { ts: string; user: string; text: string; subtype?: string; thread_ts?: string; files?: FakeFile[]; metadata?: { event_type: string; event_payload: any } }
+export interface FakeMessage { ts: string; user: string; text: string; subtype?: string; thread_ts?: string; edited?: { ts: string }; files?: FakeFile[]; metadata?: { event_type: string; event_payload: any } }
 interface Conversation { id: string; type: 'private_channel' | 'im' | 'mpim'; name: string; creator: string; created: number; members: string[]; purpose: { value: string; creator: string }; messages: FakeMessage[] }
 
 class Refusal extends Error {}
@@ -228,6 +228,13 @@ export class FakeSlack {
         const sent = (JSON.parse(p.files!) as { id: string }[]).map(({ id }) => this.fileInfo(id));
         this.type(mine(p.channel_id), user, p.initial_comment ?? '', { subtype: 'file_share', files: sent });
         return { files: sent.map(({ id }) => ({ id })) };
+      }
+      case 'chat.update': {
+        const message = mine().messages.find((m) => m.ts === p.ts) ?? this.refuse('message_not_found');
+        if (message.user !== user) this.refuse('cant_update_message');
+        message.text = p.text!;
+        message.edited = { ts: `${Math.floor(Date.now() / 1000)}.${String(++this.count).padStart(6, '0')}` };
+        return { ts: message.ts, message };
       }
       case 'chat.delete': {
         const c = mine();

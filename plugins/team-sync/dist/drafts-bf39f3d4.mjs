@@ -39,6 +39,15 @@ const sendingTools = {
 		to: [],
 		replyTo: id
 	})),
+	edit_message: sending(object({
+		id: string().describe("The id of the user's own message"),
+		text
+	}), ({ id, text }) => ({
+		kind: "message",
+		text,
+		to: [],
+		edits: id
+	})),
 	set_status: sending(object({ text }), ({ text }) => ({
 		kind: "status",
 		text,

@@ -4,6 +4,8 @@ import { scopeOf, type LocalStore, type Project, type Settings } from './ports.t
 const FIRST_TIME_MESSAGES = 10;
 const REMEMBERED = 2000;
 const RECENT_STATUS_MS = 7 * 24 * 60 * 60_000;
+/** An older change is not news. */
+const RECENT_EDIT_MS = 24 * 60 * 60_000;
 const NOTICES_SHOWN = 3;
 
 interface Shown {
@@ -14,6 +16,9 @@ export interface Overview {
   statuses: TeamMessage[];
   notices: TeamMessage[];
 }
+
+/** A message counts again after its text changed. */
+const editOf = ({ id, editedAt }: TeamMessage) => (editedAt !== null && Date.now() - Date.parse(editedAt) < RECENT_EDIT_MS ? `${id}/${editedAt}` : null);
 
 /** Remembers what each conversation has already been shown. */
 export class Inbox {
@@ -29,15 +34,16 @@ export class Inbox {
     this.folder = `shown/${scopeOf(settings, project)}`;
   }
 
-  /** Returns teammates' messages this conversation has not been shown yet, and marks them as shown. */
+  /** Returns teammates' messages this conversation has not been shown yet, or that changed since, and marks them as shown. */
   take(sessionId: string): TeamMessage[] {
     const messages = this.messenger.messages();
     const name = `${this.folder}/${encodeURIComponent(sessionId)}`;
     const own = this.local.read<Shown>(name)?.ids;
     const before = own ? new Set(own) : this.shown();
-    const fresh = messages.filter((m) => !before?.has(m.id));
+    const isKnown = (key: string | null) => key === null || !!before?.has(key);
+    const fresh = messages.filter((m) => !isKnown(m.id) || !isKnown(editOf(m)));
     if (!own || fresh.length > 0) {
-      this.local.write(name, { ids: [...(before ?? []), ...fresh.map((m) => m.id)].slice(-REMEMBERED) } satisfies Shown);
+      this.local.write(name, { ids: [...(before ?? []), ...fresh.flatMap((m) => [m.id, editOf(m)]).filter((key) => key !== null)].slice(-REMEMBERED) } satisfies Shown);
       this.local.prune(this.folder);
     }
     const fromOthers = fresh.filter((m) => m.author !== this.user);

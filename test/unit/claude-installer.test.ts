@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { ClaudeInstaller, type InstallerParts, type Run } from '../../src/adapters/claude-installer.ts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ClaudeInstaller, claudePrograms, type InstallerParts, type Run } from '../../src/adapters/claude-installer.ts';
 import { FileStore } from '../../src/adapters/file-store.ts';
 import { keepUpdated } from '../../src/app/updates.ts';
 import { temporaryFolder } from '../support/team.ts';
@@ -72,9 +72,32 @@ describe('installing into Claude Code', () => {
     await installer({ repository: null }).install();
     expect(calls).toEqual(['plugin marketplace update team-tools', `plugin update ${PLUGIN}`]);
   });
-  it.each([['2.9.9', false], ['1.99.0', false], ['2.10.0', true], ['2.10.1', true], ['3.0.0', true]])('compares version %s', async (version, isEnough) => {
+  it.each([['2.9.9', false], ['1.99.0', false], ['2.10.0', true], ['2.10.1', true], ['3.0.0', true], ['2.10.0+2', true]])('compares version %s', async (version, isEnough) => {
     installed = version;
     expect(await installer().isInstalled()).toBe(isEnough);
+  });
+  it('tells builds of the same version apart', async () => {
+    fs.writeFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), '{"version":"2.10.0+2"}');
+    const isEnough = (version: string) => ((installed = version), installer().isInstalled());
+    expect([await isEnough('2.10.0'), await isEnough('2.10.0+1'), await isEnough('2.10.0+2'), await isEnough('2.10.0+10'), await isEnough('2.10.1')]).toEqual([false, false, true, true, true]);
+  });
+  it.each([
+    ['the app', 'local/Claude-Data/x/claude-code/1/y/claude.exe'], ['the extension for VS Code', 'home/.vscode/extensions/anthropic.claude-code-2.1.0-win32-x64/resources/native-binary/claude.exe'],
+    ['the extension for Cursor', 'home/.cursor/extensions/anthropic.claude-code-2.1.0/resources/native-binary/claude.exe'], ['the terminal', 'home/.local/bin/claude.exe'],
+    ['npm', 'roaming/npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe'], ['WinGet', 'local/Microsoft/WinGet/Packages/Anthropic.ClaudeCode_x/claude.exe'],
+  ])('finds Claude Code of %s when it is the only one', (_, place) => {
+    const root = temporaryFolder();
+    vi.stubEnv('LOCALAPPDATA', path.join(root, 'local'));
+    vi.stubEnv('APPDATA', path.join(root, 'roaming'));
+    vi.stubEnv('USERPROFILE', path.join(root, 'home'));
+    vi.stubEnv('CLAUDE_CODE_EXECPATH', '');
+    for (const folder of ['local', 'roaming', 'home']) fs.mkdirSync(path.join(root, folder));
+    expect(claudePrograms()).toEqual([]);
+    const program = path.join(root, place);
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.writeFileSync(program, '');
+    expect(claudePrograms()).toEqual([program]);
+    vi.unstubAllEnvs();
   });
   it('explains a missing program and a failed installation', async () => {
     await expect(installer({ programs: () => ['broken'] }).install()).rejects.toThrow('CLAUDE_MISSING');

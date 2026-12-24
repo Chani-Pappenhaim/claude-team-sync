@@ -74,11 +74,18 @@ export class Conversations {
   }
 
   drop(conversation: string, ts: string): void {
+    this.change(conversation, (entries) => entries.filter((e) => e.ts !== ts));
+  }
+
+  replace(conversation: string, entry: ChatEntry): void {
+    this.change(conversation, (entries) => entries.map((e) => (e.ts === entry.ts ? entry : e)));
+  }
+
+  private change(conversation: string, changed: (entries: ChatEntry[]) => ChatEntry[]): void {
     const saved = this.saved(conversation);
     if (!saved) return;
-    const without = (entries: ChatEntry[]) => entries.filter((e) => e.ts !== ts);
-    const threads = Object.fromEntries(Object.entries(saved.threads).map(([root, t]) => [root, { ...t, answers: without(t.answers) }]));
-    this.context.local.write(this.file(conversation), { ...saved, entries: without(saved.entries), threads });
+    const threads = Object.fromEntries(Object.entries(saved.threads).map(([root, t]) => [root, { ...t, answers: changed(t.answers) }]));
+    this.context.local.write(this.file(conversation), { ...saved, entries: changed(saved.entries), threads });
   }
 
   /** Removes conversations that no longer belong to the team from the local copy. */

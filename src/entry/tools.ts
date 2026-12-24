@@ -51,6 +51,7 @@ async function sendApproved(tool: SendingTool, input: unknown) {
     await messenger.setStatus(draft.text);
     return { status: draft.text || null };
   }
+  if (draft.edits) return describeMessage(await messenger.edit(draft.edits, draft.text), roster.known());
   const sent = draft.replyTo ? await messenger.reply(draft.replyTo, draft.text) : await messenger.send(draft.kind, to, draft.text, draft.channelName);
   return describeMessage(sent, roster.known());
 }
@@ -158,6 +159,7 @@ export function registerTools(server: McpServer): void {
   send('send_message', 'Send an update or a question to one teammate, several, or everyone.');
   send('send_file', 'Send files from this computer to one teammate, several, or everyone, with an optional text. Only files the user asked to send.');
   send('reply', 'Answer a message. A private message is answered privately.');
+  send('edit_message', "Replace the text of a message that the user herself sent. Its recipients stay. To find its id, call read_messages.");
   send('set_status', 'Tell the team what the user is working on in this project. An empty text clears it.');
   send('assign_task', 'Assign a task to teammates. Team lead only.');
   send('pin_notice', 'Pin a notice that every new conversation in this project shows. Team lead only.');

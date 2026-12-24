@@ -30,8 +30,11 @@ const runProgram: Run = (program, args) =>
 const newestFirst = (files: string[]) =>
   files.map((file) => ({ file, time: fs.statSync(file).mtimeMs })).sort((a, b) => b.time - a.time).map(({ file }) => file);
 
-/** Places where the Claude app and the command line version keep their program. */
-function claudePrograms(): string[] {
+/** Editors that take extensions from the same shop or a similar one. */
+const EDITORS = '{.vscode,.vscode-insiders,.vscode-oss,.cursor,.windsurf,.antigravity}';
+
+/** Places where the Claude app, the extensions for editors and the terminal version keep their program. */
+export function claudePrograms(): string[] {
   const local = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
   const roaming = process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming');
   const find = (folder: string, pattern: string) => fs.globSync(pattern, { cwd: folder }).map((f) => path.join(folder, f));
@@ -41,16 +44,20 @@ function claudePrograms(): string[] {
       ...find(local, 'Claude-Data/*/claude-code/**/claude.exe'),
       ...find(local, 'Packages/Claude_*/LocalCache/Roaming/Claude/claude-code/**/claude.exe'),
       ...find(roaming, 'Claude/claude-code/**/claude.exe'),
+      ...find(os.homedir(), `${EDITORS}/extensions/anthropic.claude-code-*/resources/native-binary/claude.exe`),
+      ...find(os.homedir(), '.local/bin/claude.exe'),
+      ...find(roaming, 'npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe'),
+      ...find(local, 'Microsoft/WinGet/Packages/Anthropic.ClaudeCode*/claude.exe'),
     ]),
-    ...find(os.homedir(), '.local/bin/claude.exe'),
   ];
 }
 
 /** Whether the first version is at least as new as the second one. */
 function isAtLeast(version: string, wanted: string): boolean {
-  const [a, b] = [version, wanted].map((v) => v.split('.').map(Number)) as [number[], number[]];
-  const at = b.findIndex((part, index) => part !== a[index]);
-  return at === -1 || (a[at] ?? 0) > b[at]!;
+  // What follows a plus sign is the build of the same version.
+  const [a, b] = [version, wanted].map((v) => v.split(/[.+]/).map(Number)) as [number[], number[]];
+  const at = [0, 1, 2, 3].find((index) => (a[index] ?? 0) !== (b[index] ?? 0));
+  return at === undefined || (a[at] ?? 0) > (b[at] ?? 0);
 }
 
 export interface InstallerParts {
