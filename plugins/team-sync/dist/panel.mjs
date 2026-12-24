@@ -135,16 +135,16 @@ function connected({ conversations, folders, claudeProjects }) {
 }
 const projectName = (label) => `<label class="field">${label}<input name="name" required maxlength="50" autocomplete="off"></label>`;
 function homePage(links, { settings, projects, message }) {
-	const row = (state) => `<li><strong>${name(state.project.name)}</strong><p class="soft">${connected(state)}</p>
-    <div class="actions"><a class="quiet" href="${inProject(links, state.project, "connect")}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></li>`;
-	const list = projects.length > 0 ? `<ul class="rows">${projects.map(row).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
-	return page("הפרויקטים המשותפים", `${note(message)}
-  <p>שלום ${name(settings.name)}, את מחוברת לסביבת העבודה ${name(settings.workspaceName)}.</p>
-  ${list}
-  <details class="group"${projects.length === 0 ? " open" : ""}><summary>פתיחת פרויקט חדש</summary>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
-  <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p></details>
-  <p class="group"><a class="quiet" href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
-  <details class="soft"><summary>התנתקות</summary><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</details>`);
+	const card = (state) => `<li><details class="project" name="project"><summary><strong>${name(state.project.name)}</strong><small>${connected(state)}</small></summary>
+    <div class="actions"><a class="quiet" href="${inProject(links, state.project, "connect")}">חיבור שיחות</a><a class="quiet" href="${inProject(links, state.project)}">הצוות</a></div></details></li>`;
+	const list = projects.length > 0 ? `<ul class="projects">${projects.map(card).join("")}</ul>` : "<p>עוד אין לך פרויקט משותף. פותחים פרויקט חדש, או מבקשות להצטרף לפרויקט שחברה פתחה.</p>";
+	return page("הפרויקטים המשותפים", `<div class="top"><span>שלום ${name(settings.name)} · ${name(settings.workspaceName)}</span>
+  <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל הודעות מהצוות במחשב הזה.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</div></details></div>
+  ${note(message)}
+  <div class="home"><div>${list}</div>
+  <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
+  <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
+  <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p></aside></div>`);
 }
 function askPage(links, list) {
 	return page("בקשה להצטרף", `<p>תישלח הודעה ב-Slack לראש הצוות, עם בקשה לצרף אותך.</p>
