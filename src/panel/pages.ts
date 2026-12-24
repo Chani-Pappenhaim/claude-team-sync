@@ -115,7 +115,7 @@ export function homePage(links: Links, { settings, workspaces, projects, message
   <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, '<button class="quiet">להתנתק</button>')}</div></details></div>
   ${tabs(links, workspaces, settings.workspace)}${note(message)}${filesNote(links, settings)}
   <div class="home"><div>${list}</div>
-  <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<button class="button">פתיחת הפרויקט</button>`)}
+  <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName('שם הפרויקט, כמו שכולן יראו אותו')}<label class="field">שם הערוץ ב-Slack (לא חובה)<input name="channel" maxlength="70" autocomplete="off"></label><p class="soft">אם משאירים ריק, השם נקבע לפי שם הפרויקט. רווחים הופכים למקפים.</p><button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
   <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
   <p class="soft"><a href="${links.base}/invitation">קישור הצטרפות לבנות</a></p></aside></div>`);

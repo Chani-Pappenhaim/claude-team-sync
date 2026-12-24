@@ -9,7 +9,7 @@ import type { Project, Settings, TeamChat } from '../app/ports.ts';
 import type { Roster } from '../app/roster.ts';
 import type { ConversationLinks } from '../app/links.ts';
 import { openRoom, type RoomKind } from '../app/rooms.ts';
-import { newProject, projectsIn } from '../core/channel.ts';
+import { chosenChannelName, newProject, projectsIn } from '../core/channel.ts';
 import { ChatError, UserError } from '../core/errors.ts';
 import { addLabel } from '../core/message.ts';
 import type { ConversationGroup } from './conversations.ts';
@@ -55,6 +55,8 @@ function explain(error: unknown): string {
   }
   if (error instanceof UserError && error.message === 'PROJECT_MISSING') return 'את לא בצוות של הפרויקט הזה, או שהוא נסגר ב-Slack.';
   if (error instanceof UserError && error.message === 'PROJECT_EXISTS') return 'כבר יש לך פרויקט בשם הזה. אפשר לבחור שם אחר.';
+  if (error instanceof UserError && error.message.startsWith('Slack already has a channel')) return 'כבר יש ב-Slack ערוץ בשם הזה. אפשר לבחור שם אחר לערוץ.';
+  if (error instanceof UserError && error.message.startsWith('A channel name needs')) return 'בשם הערוץ צריכות להיות אותיות או ספרות.';
   if (error instanceof UserError && error.message.startsWith('The project name is too long')) return 'שם הפרויקט ארוך מדי. עד 50 תווים.';
   if (error instanceof UserError && error.message.startsWith('The project needs a name')) return 'צריך לכתוב שם לפרויקט.';
   if (error instanceof UserError && error.message === 'CLAUDE_MISSING') return 'לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.';
@@ -193,7 +195,7 @@ export class Panel {
       await this.parts.leave(settings);
       return { html: pages.byePage(this.linksIn(null), settings) };
     }
-    if (action === 'open') return this.open(settings, form.get('name') ?? '');
+    if (action === 'open') return this.open(settings, form.get('name') ?? '', form.get('channel') ?? '');
     if (action === 'ask') {
       await this.ask(settings, form.get('person') ?? '', newProject(form.get('name') ?? '').name);
       return { goTo: home, message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן.' };
@@ -257,9 +259,9 @@ export class Panel {
     return { goTo: `w/${workspace}/`, message: 'ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות.' };
   }
 
-  private async open(settings: Settings, name: string): Promise<Step> {
+  private async open(settings: Settings, name: string, channelName: string): Promise<Step> {
     const project = newProject(name);
-    await this.parts.roster(settings, project).open();
+    await this.parts.roster(settings, project).open(chosenChannelName(channelName));
     return { goTo: `w/${settings.workspace}/project/${project.id}/connect`, message: 'הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו.' };
   }
 

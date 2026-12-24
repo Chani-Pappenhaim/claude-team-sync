@@ -23,14 +23,14 @@ export async function findRooms(chat: TeamChat, { mark }: RoomKind): Promise<Roo
   return Promise.all(marked.map(async ({ id }) => ({ id, people: (await chat.memberIds(id)).sort() })));
 }
 
-/** Finds the room with exactly these people, or opens one. Anyone in a room can add others, so it is checked every time. */
-export async function openRoom(chat: TeamChat, kind: RoomKind, user: string, others: string[]): Promise<Room> {
+/** Finds the room with exactly these people, or opens one. A chosen name is only for a new one. Anyone in a room can add others, so it is checked every time. */
+export async function openRoom(chat: TeamChat, kind: RoomKind, user: string, others: string[], chosenName: string | null = null): Promise<Room> {
   const people = [...new Set([...others, user])].sort();
   const existing = (await findRooms(chat, kind)).find((room) => room.people.join() === people.join());
   if (existing) return existing;
   const everyone = await chat.people();
   const handles = people.map((id) => everyone.find((p) => p.id === id)?.handle ?? id);
-  const { id } = await chat.createChannel(roomNameFor(kind.name, handles));
+  const { id } = await chat.createChannel(chosenName ?? roomNameFor(kind.name, handles), chosenName !== null);
   await chat.setPurpose(id, kind.mark);
   await chat.addToChannel(id, people.filter((p) => p !== user));
   return { id, people };

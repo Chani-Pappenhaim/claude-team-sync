@@ -42,6 +42,13 @@ describe('Feature: approving before sending', () => {
     expect(() => approvals.take(changed)).toThrow('Nothing was sent');
   });
 
+  it('Given a chosen channel name, When it is shown, Then it is there only for a private message, and another name is refused', async () => {
+    const approvals = approvalsOf(team.lea);
+    expect(await approvals.show({ ...draft, channelName: 'עיצוב' })).toContain('שם הערוץ, אם ייפתח חדש: עיצוב\n');
+    expect(await approvals.show({ ...draft, to: ['all'], channelName: 'עיצוב' })).not.toContain('שם הערוץ');
+    expect(() => approvals.take({ ...draft, channelName: 'אחר' })).toThrow('Nothing was sent');
+  });
+
   it('Given a draft shown long ago, When it is sent, Then it is refused', async () => {
     const approvals = approvalsOf(team.lea);
     await approvals.show(draft);

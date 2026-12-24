@@ -60,12 +60,21 @@ export function leadsOf({ creator, purpose, purposeSetBy }: Channel): string[] {
   return [...new Set([creator, ...listed])];
 }
 
-export function channelNameFor(projectName: string): string {
-  const name = projectName.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '');
-  return `team-${name || 'project'}`;
+const CHANNEL_NAME_LENGTH = 70;
+/** Slack allows letters, digits, hyphens and underscores, without capitals. */
+const toChannelName = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, CHANNEL_NAME_LENGTH);
+
+export const channelNameFor = (projectName: string) => `team-${toChannelName(projectName) || 'project'}`;
+
+/** The channel name a person chose, in the form that Slack accepts, or null when she left it empty. */
+export function chosenChannelName(text: string | undefined): string | null {
+  if (!text?.trim()) return null;
+  const name = toChannelName(text);
+  if (!name) throw new UserError('A channel name needs letters or digits. Ask the user for another one.');
+  return name;
 }
 
 /** A name for a private channel between a few people. Slack allows up to 80 characters. */
 export function roomNameFor(start: string, handles: string[]): string {
-  return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-'))].join('-').slice(0, 70);
+  return [start, ...handles.map((h) => h.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, '-'))].join('-').slice(0, CHANNEL_NAME_LENGTH);
 }

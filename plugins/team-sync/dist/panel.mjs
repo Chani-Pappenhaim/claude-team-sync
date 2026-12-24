@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, claudeProjectIn, downloads, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-4958b06d.mjs";
+import { COPY_SCRIPT, ChatError, NEW_APP_PAGE, RETURN_PORT, UserError, addLabel, chosenChannelName, claudeProjectIn, downloads, escape, folderKey, installer, isClientId, leaveSlack, links, local, newProject, openChat, openProject, openRoom, openWindowsBrowser, page, prepareSignIn, projectsIn, recordsFolder, remember, show, site, testBrowser, workspaces } from "./compose-4958b06d.mjs";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
@@ -209,7 +209,7 @@ function homePage(links, { settings, workspaces, projects, message }) {
   <details class="leave"><summary class="quiet">התנתקות</summary><div><p>קלוד יפסיק לקבל במחשב הזה הודעות מ-${name(settings.workspaceName)}.</p>${form(`${links.base}/leave`, "<button class=\"quiet\">להתנתק</button>")}</div></details></div>
   ${tabs(links, workspaces, settings.workspace)}${note(message)}${filesNote(links, settings)}
   <div class="home"><div>${list}</div>
-  <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<button class="button">פתיחת הפרויקט</button>`)}
+  <aside><h2>פרויקט חדש</h2>${form(`${links.base}/open`, `${projectName("שם הפרויקט, כמו שכולן יראו אותו")}<label class="field">שם הערוץ ב-Slack (לא חובה)<input name="channel" maxlength="70" autocomplete="off"></label><p class="soft">אם משאירים ריק, השם נקבע לפי שם הפרויקט. רווחים הופכים למקפים.</p><button class="button">פתיחת הפרויקט</button>`)}
   <p class="soft">פותחים פעם אחת לכל פרויקט. מי שפותחת היא ראש הצוות.</p>
   <p class="soft"><a href="${links.base}/ask">בקשה להצטרף לפרויקט קיים</a></p>
   <p class="soft"><a href="${links.base}/invitation">קישור הצטרפות לבנות</a></p></aside></div>`);
@@ -292,6 +292,8 @@ function explain(error) {
 	}[error.code] ?? `Slack לא אישר את הפעולה (${error.code}).`;
 	if (error instanceof UserError && error.message === "PROJECT_MISSING") return "את לא בצוות של הפרויקט הזה, או שהוא נסגר ב-Slack.";
 	if (error instanceof UserError && error.message === "PROJECT_EXISTS") return "כבר יש לך פרויקט בשם הזה. אפשר לבחור שם אחר.";
+	if (error instanceof UserError && error.message.startsWith("Slack already has a channel")) return "כבר יש ב-Slack ערוץ בשם הזה. אפשר לבחור שם אחר לערוץ.";
+	if (error instanceof UserError && error.message.startsWith("A channel name needs")) return "בשם הערוץ צריכות להיות אותיות או ספרות.";
 	if (error instanceof UserError && error.message.startsWith("The project name is too long")) return "שם הפרויקט ארוך מדי. עד 50 תווים.";
 	if (error instanceof UserError && error.message.startsWith("The project needs a name")) return "צריך לכתוב שם לפרויקט.";
 	if (error instanceof UserError && error.message === "CLAUDE_MISSING") return "לא מצאתי את קלוד קוד במחשב הזה. התקיני אותו, פתחי אותו פעם אחת ונסי שוב.";
@@ -435,7 +437,7 @@ var Panel = class {
 			await this.parts.leave(settings);
 			return { html: byePage(this.linksIn(null), settings) };
 		}
-		if (action === "open") return this.open(settings, form.get("name") ?? "");
+		if (action === "open") return this.open(settings, form.get("name") ?? "", form.get("channel") ?? "");
 		if (action === "ask") {
 			await this.ask(settings, form.get("person") ?? "", newProject(form.get("name") ?? "").name);
 			return {
@@ -519,9 +521,9 @@ var Panel = class {
 			message: "ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות."
 		};
 	}
-	async open(settings, name) {
+	async open(settings, name, channelName) {
 		const project = newProject(name);
-		await this.parts.roster(settings, project).open();
+		await this.parts.roster(settings, project).open(chosenChannelName(channelName));
 		return {
 			goTo: `w/${settings.workspace}/project/${project.id}/connect`,
 			message: "הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו."

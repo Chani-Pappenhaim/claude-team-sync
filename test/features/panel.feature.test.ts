@@ -345,6 +345,13 @@ describe('Feature: several Slack workspaces', () => {
     expect(second.callsTo('conversations.create').at(-1)!.params.name).toBe('team-סודי');
   });
 
+  it('Given a chosen channel name, When she opens a project, Then its channel has this name, and a taken one is explained', async () => {
+    expect(await press(inWorkspace('open', 'T2'), [['name', 'אתר'], ['channel', 'Home Page']])).toContain('הפרויקט נפתח');
+    expect(second.callsTo('conversations.create').at(-1)!.params.name).toBe('home-page');
+    expect(await press(inWorkspace('open', 'T2'), [['name', 'עוד'], ['channel', 'home page']])).toContain('כבר יש ב-Slack ערוץ בשם הזה');
+    expect(await press(inWorkspace('open', 'T2'), [['name', 'עוד'], ['channel', '!!']])).toContain('צריכות להיות אותיות');
+  });
+
   it('Given one workspace has a problem, Then its tab says so and the others still work', async () => {
     second.refuseNext.set('users.conversations', 'token_revoked');
     second.refuseNext.set('users.conversations', 'is_archived');
