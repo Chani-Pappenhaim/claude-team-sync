@@ -1,6 +1,6 @@
 import { text } from "node:stream/consumers";
 import { stopWaiting } from "./waiting-b645e628.mjs";
-import { _enum, currentConversation, local, noteConversation, object, openTeam, string } from "./compose-dae31ad5.mjs";
+import { _enum, currentConversation, local, noteConversation, object, openTeam, string } from "./compose-481f7032.mjs";
 import { announcement, contextFor } from "./present-120aae6b.mjs";
 // src/entry/hook.ts
 const NETWORK_BUDGET_MS = 6e3;

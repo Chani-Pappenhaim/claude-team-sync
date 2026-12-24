@@ -36,7 +36,7 @@ const linkIn = (page: string) => /class="button" href="([^"]+)"/.exec(page)![1]!
 /** Joins while the given steps play the person at the browser. */
 async function join(steps: (address: string) => Promise<unknown>, complete: () => Promise<Welcome> = async () => welcome, waitMs = 5000) {
   let steering: Promise<unknown> = Promise.resolve();
-  const joined = signInToSlack({ site, port, waitMs, complete, openBrowser: (address) => void (steering = steps(address)) });
+  const joined = signInToSlack({ site, clientId: '11111.22222', port, waitMs, complete, openBrowser: (address) => void (steering = steps(address)) });
   const result = await joined.catch((error: Error) => error);
   return { result, seen: await steering };
 }
@@ -100,7 +100,7 @@ describe('Feature: joining with one button', () => {
   });
 
   it('Given a join page that is already open, When joining again, Then it is explained', async () => {
-    const first = signInToSlack({ site, port, waitMs: 300, complete: async () => welcome, openBrowser: () => {} }).catch(() => {});
+    const first = signInToSlack({ site, clientId: '11111.22222', port, waitMs: 300, complete: async () => welcome, openBrowser: () => {} }).catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect((await join(async () => null)).result).toMatchObject({ message: expect.stringContaining('already open') });
     await first;
@@ -110,7 +110,7 @@ describe('Feature: joining with one button', () => {
 describe('Feature: staying connected', () => {
   async function connected(seconds = 43_200, folder = temporaryFolder()) {
     const local = new FileStore(folder);
-    const session = new SlackSession({ local, vault, site });
+    const session = new SlackSession({ local, vault, site, workspace: 'T1' });
     const granted = slack.issueTokens('ULEA');
     await session.save({ clientId: '1.2', accessToken: granted.access_token, refreshToken: granted.refresh_token, expiresAt: Date.now() + seconds * 1000 , scopes: []});
     return { session, granted, local, folder };
@@ -125,7 +125,7 @@ describe('Feature: staying connected', () => {
 
   it('Given a connection about to end, When several programs need it at once, Then it is renewed exactly once', async () => {
     const { session, folder } = await connected(60);
-    const others = [1, 2].map(() => new SlackSession({ local: new FileStore(folder), vault, site }));
+    const others = [1, 2].map(() => new SlackSession({ local: new FileStore(folder), vault, site, workspace: 'T1' }));
     const tokens = await Promise.all([session, ...others].map((s) => s.token()));
     expect(new Set(tokens).size).toBe(1);
     expect(slack.tokens.get(tokens[0]!)).toBe('ULEA');
@@ -149,9 +149,9 @@ describe('Feature: staying connected', () => {
 
   it('Given the saved record, Then the tokens are not readable in it, and forgetting removes it', async () => {
     const { session, granted, local } = await connected();
-    expect(JSON.stringify(local.read('connection'))).not.toContain(granted.access_token);
+    expect(JSON.stringify(local.read('connections/T1'))).not.toContain(granted.access_token);
     session.forget();
-    expect(local.read('connection')).toBeNull();
+    expect(local.read('connections/T1')).toBeNull();
     await expect(session.token()).rejects.toThrow('not connected');
   });
 });

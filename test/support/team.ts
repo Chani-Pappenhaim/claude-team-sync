@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '../../src/adapters/file-store.ts';
-import { SCOPES } from '../../src/adapters/slack-app.ts';
+import { CLIENT_ID, SCOPES } from '../../src/adapters/slack-app.ts';
 import { SlackChat } from '../../src/adapters/slack-chat.ts';
 import { Inbox } from '../../src/app/inbox.ts';
 import { Messenger } from '../../src/app/messenger.ts';
@@ -11,17 +11,18 @@ import { Roster } from '../../src/app/roster.ts';
 import { FakeSlack } from './fake-slack.ts';
 
 export const project = { id: 'a1'.repeat(12), name: 'app' };
+export const placed = { ...project, workspace: 'T1' };
 export const temporaryFolder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'team-sync-'));
 
 /** One person's computer, for one project. */
-export function computerOf(site: string, user: string, on = project, folder = temporaryFolder()) {
+export function computerOf(site: string, user: string, on = project, folder = temporaryFolder(), workspace = 'T1') {
   const local = new FileStore(folder);
-  const chat = new SlackChat({ session: { token: async () => user }, local, site });
-  const settings: Settings = { workspace: 'T1', workspaceName: 'הצוות שלנו', user, name: user, windowsNotifications: false, permissions: { asked: SCOPES, given: SCOPES } };
+  const chat = new SlackChat({ session: { token: async () => user }, local, site, workspace });
+  const settings: Settings = { workspace, clientId: CLIENT_ID, joinedAt: 0, workspaceName: 'הצוות שלנו', user, name: user, windowsNotifications: false, permissions: { asked: SCOPES, given: SCOPES } };
   const context = { chat, local, settings, project: on };
   const roster = new Roster(context);
   const messenger = new Messenger({ ...context, roster });
-  return { folder, user, local, chat, settings, roster, messenger, inbox: new Inbox({ messenger, local, settings, project: on }) };
+  return { site, folder, user, local, chat, settings, roster, messenger, inbox: new Inbox({ messenger, local, settings, project: on }) };
 }
 export type Computer = ReturnType<typeof computerOf>;
 

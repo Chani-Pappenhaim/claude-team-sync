@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { text } from 'node:stream/consumers';
-import { RETURN_PATH } from '../adapters/slack-app.ts';
+import { CLIENT_ID, isClientId, RETURN_PATH } from '../adapters/slack-app.ts';
 import type { Connection } from '../adapters/slack-session.ts';
 import { prepareSignIn, show, type SignInRequest } from '../adapters/slack-sign-in.ts';
 import type { Project, Settings, TeamChat } from '../app/ports.ts';
@@ -19,18 +19,17 @@ const MAX_FORM = 100_000;
 /** A private channel between a person who asks to join and the lead. It belongs to no project, so it is never read. */
 const REQUESTS: RoomKind = { mark: 'team-sync request', name: 'team-request' };
 
-
 export interface PanelParts {
   site: string;
   installer: Pick<Installer, 'isInstalled' | 'install'>;
   conversations: () => Promise<ConversationGroup[]>;
-  links: (settings: Settings) => ConversationLinks;
-  settings: () => Settings | null;
+  links: ConversationLinks;
+  workspaces: () => Settings[];
   remember: (connection: Connection) => Promise<Settings>;
-  leave: () => Promise<unknown>;
+  leave: (settings: Settings) => Promise<unknown>;
   /** Ends the program behind the window. */
   stop: () => void;
-  chat: () => TeamChat;
+  chat: (settings: Settings) => TeamChat;
   roster: (settings: Settings, project: Project) => Roster;
 }
 
@@ -92,8 +91,12 @@ export class Panel {
     this.server.closeAllConnections();
   }
 
-  private get links(): pages.Links {
-    return { base: `/${this.key}` };
+  private get root(): string {
+    return `/${this.key}`;
+  }
+
+  private linksIn(workspace: string | null): pages.Links {
+    return { root: this.root, base: workspace === null ? this.root : `${this.root}/w/${workspace}` };
   }
 
   private async answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -107,17 +110,16 @@ export class Panel {
       return void response.writeHead(404).end();
     }
     let step: Step;
+    const path = isReturn ? [] : url.pathname.slice(this.key.length + 2).split('/').map(decodeURIComponent);
     try {
       if (isReturn) step = await this.returnFromSlack(url.searchParams.get('code'));
-      else {
-        const [action = '', id = '', part = ''] = url.pathname.slice(this.key.length + 2).split('/').map(decodeURIComponent);
-        step = request.method === 'POST' ? await this.act(action, id, part, await this.readForm(request)) : await this.view(action, id, part);
-      }
+      else step = request.method === 'POST' ? await this.act(path, await this.readForm(request)) : await this.view(path);
     } catch (error) {
-      step = { html: pages.errorPage(this.links, explain(error)) };
+      const current = path[0] === 'w' ? (path[1] ?? null) : null;
+      step = { html: pages.errorPage(this.linksIn(current), explain(error), this.parts.workspaces(), current) };
     }
     if (step.message) this.message = step.message;
-    if (step.goTo !== undefined) response.writeHead(303, { location: `${this.links.base}/${step.goTo}`, 'referrer-policy': 'same-origin' }).end();
+    if (step.goTo !== undefined) response.writeHead(303, { location: `${this.root}/${step.goTo}`, 'referrer-policy': 'same-origin' }).end();
     else if (step.html) show(response, step.html);
     else response.writeHead(404).end();
   }
@@ -127,54 +129,83 @@ export class Panel {
     return new URLSearchParams(await text(request));
   }
 
-  private async view(action: string, id: string, part: string): Promise<Step> {
+  private async view([action = '', id = '', ...rest]: string[]): Promise<Step> {
     // Reloading the page that follows a button starts over.
-    if (action === 'join' || action === 'leave') return { goTo: '' };
-    const settings = this.parts.settings();
+    if (action === 'join') return { goTo: '' };
+    const workspaces = this.parts.workspaces();
+    if (action === 'invite' && isClientId(id)) {
+      const joined = workspaces.find((s) => s.clientId === id);
+      return joined ? { goTo: `w/${joined.workspace}/` } : { html: pages.invitePage(this.linksIn(null), { clientId: id, workspaceName: rest[0] ?? '' }) };
+    }
     this.isReady ||= await this.parts.installer.isInstalled();
-    if (!settings || !this.isReady) return { html: pages.startPage(this.links, settings !== null) };
-    const message = this.message;
-    this.message = null;
-    if (action === '') return { html: pages.homePage(this.links, { settings, projects: await this.projectStates(settings), message }) };
-    if (action === 'ask') return { html: pages.askPage(this.links, await this.others(settings, [])) };
+    const [first] = workspaces;
+    if (!first || !this.isReady) return { html: pages.startPage(this.linksIn(null), first !== undefined) };
+    if (action === 'add') return { html: pages.addWorkspacePage(this.linksIn(null), workspaces, this.takeMessage()) };
+    if (action === '') return { goTo: `w/${first.workspace}/` };
+    if (action !== 'w') return {};
+    const settings = workspaces.find((s) => s.workspace === id);
+    return settings ? this.viewWorkspace(settings, workspaces, rest) : { goTo: '' };
+  }
+
+  private async viewWorkspace(settings: Settings, workspaces: Settings[], [action = '', id = '', part = '']: string[]): Promise<Step> {
+    const links = this.linksIn(settings.workspace);
+    if (action === 'leave') return { goTo: `w/${settings.workspace}/` };
+    if (action === 'invitation') return { html: pages.invitationPage(links, settings) };
+    const message = this.takeMessage();
+    if (action === '') return { html: pages.homePage(links, { settings, workspaces, projects: await this.projectStates(settings), message }) };
+    if (action === 'ask') return { html: pages.askPage(links, await this.others(settings, [])) };
     if (action !== 'project') return {};
-    const project = await this.project(id);
+    const project = await this.project(settings, id);
     if (part === 'connect') {
-      return { html: pages.connectPage(this.links, project, await this.parts.conversations(), this.parts.links(settings), message) };
+      return { html: pages.connectPage(links, project, await this.parts.conversations(), this.parts.links, message) };
     }
     const roster = this.parts.roster(settings, project);
     const members = await roster.refresh();
-    if (part === 'add') return { html: pages.addPage(this.links, project, await this.others(settings, members.map((m) => m.id))) };
+    if (part === 'add') return { html: pages.addPage(links, project, await this.others(settings, members.map((m) => m.id))) };
     const state = { project, members, user: settings.user, opener: roster.opener() };
-    return { html: part === 'edit' ? pages.editPage(this.links, state, message) : pages.teamPage(this.links, state, message) };
+    return { html: part === 'edit' ? pages.editPage(links, state, message) : pages.teamPage(links, state, message) };
   }
 
-  private async act(action: string, id: string, part: string, form: URLSearchParams): Promise<Step> {
-    if (action === 'join') return this.join();
+  private takeMessage(): string | null {
+    const message = this.message;
+    this.message = null;
+    return message;
+  }
+
+  private async act([action = '', id = '', ...rest]: string[], form: URLSearchParams): Promise<Step> {
+    if (action === 'join') return this.join(id || null);
+    if (action === 'add') {
+      const clientId = (form.get('client') ?? '').trim();
+      return isClientId(clientId) ? this.join(clientId) : { goTo: 'add', message: 'זה לא נראה כמו Client ID. הוא מורכב משני מספרים עם נקודה ביניהם.' };
+    }
     if (action === 'stop') {
       setImmediate(this.parts.stop);
-      return { html: pages.byePage(this.links) };
+      return { html: pages.byePage(this.linksIn(null), null) };
     }
+    const settings = this.parts.workspaces().find((s) => s.workspace === id);
+    return action === 'w' && settings ? this.actInWorkspace(settings, rest, form) : {};
+  }
+
+  private async actInWorkspace(settings: Settings, [action = '', id = '', part = '']: string[], form: URLSearchParams): Promise<Step> {
+    const home = `w/${settings.workspace}/`;
     if (action === 'leave') {
-      await this.parts.leave();
-      return { html: pages.byePage(this.links) };
+      await this.parts.leave(settings);
+      return { html: pages.byePage(this.linksIn(null), settings) };
     }
-    const settings = this.parts.settings();
-    if (!settings) return {};
     if (action === 'open') return this.open(settings, form.get('name') ?? '');
     if (action === 'ask') {
       await this.ask(settings, form.get('person') ?? '', newProject(form.get('name') ?? '').name);
-      return { goTo: '', message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן.' };
+      return { goTo: home, message: 'הבקשה נשלחה ב-Slack. אחרי שיצרפו אותך, הפרויקט יופיע כאן.' };
     }
     if (action !== 'project') return {};
-    const project = await this.project(id);
+    const project = await this.project(settings, id);
     const roster = this.parts.roster(settings, project);
-    const team = `project/${encodeURIComponent(id)}`;
+    const team = `${home}project/${encodeURIComponent(id)}`;
     const person = form.get('person') ?? '';
     switch (part) {
       case 'connect': {
         const all = (kind: string) => ({ conversations: form.getAll(`${kind}-conversation`), folders: form.getAll(`${kind}-folder`), claudeProjects: form.getAll(`${kind}-claude-project`) });
-        this.parts.links(settings).choose(project, all('chosen'), all('offered'));
+        this.parts.links.choose({ ...project, workspace: settings.workspace }, all('chosen'), all('offered'));
         return { goTo: team, message: 'הבחירה נשמרה. שיחות שכבר היו פתוחות לפני התקנת התוסף צריך לסגור ולפתוח שוב.' };
       }
       case 'add': {
@@ -207,50 +238,51 @@ export class Panel {
     return [...done, ...problems].join(' ') || 'לא נבחר אף אחד.';
   }
 
-  private async join(): Promise<Step> {
+  /** Installs what is missing and goes on to Slack. Without a client id, she joins the first workspace, or only updates. */
+  private async join(clientId: string | null): Promise<Step> {
+    if (clientId !== null && !isClientId(clientId)) return {};
     if (!(await this.parts.installer.isInstalled())) await this.parts.installer.install();
     this.isReady = true;
-    if (this.parts.settings()) return { goTo: '', message: 'העדכון הושלם. הוא יפעל בשיחות חדשות בקלוד.' };
-    this.signIn = prepareSignIn(this.parts.site, this.port);
+    if (clientId === null && this.parts.workspaces().length > 0) return { goTo: '', message: 'העדכון הושלם. הוא יפעל בשיחות חדשות בקלוד.' };
+    this.signIn = prepareSignIn(this.parts.site, this.port, clientId ?? CLIENT_ID);
     return { html: pages.toSlackPage(this.signIn.address) };
   }
 
   private async returnFromSlack(code: string | null): Promise<Step> {
     const { exchange } = this.signIn!;
     this.signIn = null;
-    if (!code) return { html: pages.errorPage(this.links, 'החיבור לא אושר ב-Slack, ולכן לא נשמר שום דבר.') };
-    await this.parts.remember(await exchange(code));
-    return { goTo: '', message: 'ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות.' };
+    if (!code) return { html: pages.errorPage(this.linksIn(null), 'החיבור לא אושר ב-Slack, ולכן לא נשמר שום דבר.') };
+    const { workspace } = await this.parts.remember(await exchange(code));
+    return { goTo: `w/${workspace}/`, message: 'ההצטרפות הושלמה. בקלוד קוד, התוסף יפעל בשיחות חדשות.' };
   }
 
   private async open(settings: Settings, name: string): Promise<Step> {
     const project = newProject(name);
     await this.parts.roster(settings, project).open();
-    return { goTo: `project/${project.id}/connect`, message: 'הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו.' };
+    return { goTo: `w/${settings.workspace}/project/${project.id}/connect`, message: 'הפרויקט נפתח ואת ראש הצוות. עכשיו בוחרים אילו שיחות שלך שייכות אליו.' };
   }
 
-  private async ask({ user }: Settings, person: string, projectName: string): Promise<void> {
-    const chat = this.parts.chat();
+  private async ask(settings: Settings, person: string, projectName: string): Promise<void> {
+    const chat = this.parts.chat(settings);
     const text = addLabel('אשמח להצטרף לפרויקט. אפשר לצרף אותי בחלון "הצוות שלי".', 'message', projectName);
-    await chat.post((await openRoom(chat, REQUESTS, user, [person])).id, { text, details: { v: 1, kind: 'message', project: 'request' } });
+    await chat.post((await openRoom(chat, REQUESTS, settings.user, [person])).id, { text, details: { v: 1, kind: 'message', project: 'request' } });
   }
 
-  private async project(id: string): Promise<Project> {
-    const found = projectsIn(await this.parts.chat().myChannels()).find((p) => p.id === id);
+  private async project(settings: Settings, id: string): Promise<Project> {
+    const found = projectsIn(await this.parts.chat(settings).myChannels()).find((p) => p.id === id);
     if (!found) throw new UserError('PROJECT_MISSING');
     return found;
   }
 
   private async projectStates(settings: Settings): Promise<pages.ProjectState[]> {
-    const links = this.parts.links(settings);
-    return projectsIn(await this.parts.chat().myChannels()).map((project) => {
-      const { conversations, folders, claudeProjects } = links.chosenFor(project);
+    return projectsIn(await this.parts.chat(settings).myChannels()).map((project) => {
+      const { conversations, folders, claudeProjects } = this.parts.links.chosenFor(project);
       return { project, conversations: conversations.length, folders: folders.length, claudeProjects: claudeProjects.length };
     });
   }
 
-  private async others({ user }: Settings, members: string[]) {
-    const people = await this.parts.chat().people();
-    return people.filter((p) => p.id !== user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  private async others(settings: Settings, members: string[]) {
+    const people = await this.parts.chat(settings).people();
+    return people.filter((p) => p.id !== settings.user && !members.includes(p.id)).sort((a, b) => a.name.localeCompare(b.name, 'he'));
   }
 }

@@ -2,13 +2,14 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type ServerResponse } from 'node:http';
 import { UserError } from '../core/errors.ts';
-import { joinPage, problemPage, welcomePage, type Welcome } from './join-pages.ts';
+import { COPY_FINGERPRINT, joinPage, problemPage, welcomePage, type Welcome } from './join-pages.ts';
 import { callSlack } from './slack-api.ts';
-import { CLIENT_ID, RETURN_PATH, RETURN_PORT, SCOPES } from './slack-app.ts';
+import { RETURN_PATH, RETURN_PORT, SCOPES } from './slack-app.ts';
 import { connectionFrom, type Connection } from './slack-session.ts';
 
 export interface SignInOptions<T extends Welcome> {
   site: string;
+  clientId: string;
   /** Finishes joining with the new connection, while the browser waits for the result. */
   complete: (connection: Connection) => Promise<T>;
   port?: number;
@@ -21,7 +22,7 @@ export const openWindowsBrowser = (address: string) => void execFile('rundll32',
 export function show(response: ServerResponse, html: string): void {
   response.writeHead(200, {
     'content-type': 'text/html; charset=utf-8',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; script-src '${COPY_FINGERPRINT}'; frame-ancestors 'none'; base-uri 'none'`,
     // Hides the private address from Slack. Hiding it from ourselves too would make browsers send our own forms without an origin.
     'referrer-policy': 'same-origin',
     'cache-control': 'no-store',
@@ -37,12 +38,12 @@ export interface SignInRequest {
 }
 
 /** Prepares one approval in Slack. No secret of the app is needed. */
-export function prepareSignIn(site: string, port: number): SignInRequest {
+export function prepareSignIn(site: string, port: number, clientId: string): SignInRequest {
   const redirect = `http://localhost:${port}${RETURN_PATH}`;
   const verifier = randomBytes(48).toString('base64url');
   const state = randomBytes(24).toString('base64url');
   const address = `${site}/oauth/v2/authorize?${new URLSearchParams({
-    client_id: CLIENT_ID,
+    client_id: clientId,
     scope: '',
     user_scope: SCOPES.join(','),
     redirect_uri: redirect,
@@ -51,16 +52,16 @@ export function prepareSignIn(site: string, port: number): SignInRequest {
     code_challenge_method: 'S256',
   })}`;
   const exchange = async (code: string) => {
-    const params = { client_id: CLIENT_ID, code, code_verifier: verifier, redirect_uri: redirect, grant_type: 'authorization_code' };
-    return connectionFrom(CLIENT_ID, await callSlack({ site, method: 'oauth.v2.access', params }));
+    const params = { client_id: clientId, code, code_verifier: verifier, redirect_uri: redirect, grant_type: 'authorization_code' };
+    return connectionFrom(clientId, await callSlack({ site, method: 'oauth.v2.access', params }));
   };
   return { address, state, exchange };
 }
 
 /** Guides the person through joining in her own browser. */
 export function signInToSlack<T extends Welcome>(options: SignInOptions<T>): Promise<T> {
-  const { site, complete, port = RETURN_PORT, waitMs = 4 * 60_000, openBrowser = openWindowsBrowser } = options;
-  const { address, state, exchange } = prepareSignIn(site, port);
+  const { site, clientId, complete, port = RETURN_PORT, waitMs = 4 * 60_000, openBrowser = openWindowsBrowser } = options;
+  const { address, state, exchange } = prepareSignIn(site, port, clientId);
   const finish = async (code: string) => complete(await exchange(code));
 
   return new Promise((resolve, reject) => {

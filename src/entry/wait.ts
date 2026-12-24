@@ -28,8 +28,8 @@ async function wait(conversation: string): Promise<string | null> {
   while (isRunning(claude) && isWaiting(local, conversation, mine)) {
     const team = await openTeam({ ...currentConversation(), id: conversation });
     if (!team?.channel) return null;
-    const { messenger, inbox, roster, project } = team.channel;
-    const news = newsToWakeFor({ messenger, inbox, local, user: team.settings.user });
+    const { messenger, inbox, roster, project, settings } = team.channel;
+    const news = newsToWakeFor({ messenger, inbox, local, user: settings.user });
     if (news.length > 0) {
       inbox.take(conversation);
       return `📬 ${announcement(news)} (${project.name})\n${contextFor(news, null, roster.known(), 'idle')}`;

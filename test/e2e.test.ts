@@ -117,9 +117,8 @@ describe('Feature: the bundled plugin', () => {
 
     // A new conversation of a Claude project that she connected as a whole, in another folder.
     const local = new FileStore(rachel.env.TEAM_SYNC_HOME);
-    const [links] = local.names('links');
-    const saved = local.read<{ conversations: Record<string, object> }>(links!)!;
-    local.write(links!, { ...saved, claudeProjects: { chan_1: Object.values(saved.conversations)[0] } });
+    const saved = local.read<{ conversations: Record<string, object> }>('connected')!;
+    local.write('connected', { ...saved, claudeProjects: { chan_1: Object.values(saved.conversations)[0] } });
     const records = path.join(rachel.env.CLAUDE_CONFIG_DIR, 'projects', 'elsewhere');
     fs.mkdirSync(records, { recursive: true });
     fs.writeFileSync(path.join(records, 'thread.jsonl'), JSON.stringify({ type: 'user', message: { content: '<wake reason="mention">\n<project id="chan_1" type="project">' } }));
@@ -154,7 +153,7 @@ describe('Feature: the bundled plugin', () => {
     expect(await rachel.use('pin_notice', { text: 'x' })).toMatchObject({ failed: true, text: expect.stringContaining('Only a team lead') });
     expect(JSON.parse((await rachel.use('team_overview')).text).members[0]).toMatchObject({ name: 'לאה', role: 'lead', workingOn: 'מסך התחברות' });
 
-    expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual({ isEndedInSlack: true });
+    expect(JSON.parse((await rachel.use('disconnect')).text)).toEqual([{ workspace: 'הצוות שלנו', isEndedInSlack: true }]);
     expect(await rachel.use('read_messages')).toMatchObject({ failed: true, text: expect.stringContaining('not connected') });
   }, 60_000);
 
@@ -174,7 +173,7 @@ describe('Feature: the bundled plugin', () => {
     const second = await opened();
     expect(second).not.toBe(first);
     expect((await fetch(second)).status).toBe(200);
-    fs.writeFileSync(path.join(home, 'settings.json'), '{}');
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ workspace: 'T1', workspaceName: 'x', user: 'ULEA', name: 'x' }));
     await run('--uninstall');
     await expect(fetch(second)).rejects.toThrow();
     expect(fs.existsSync(home)).toBe(false);

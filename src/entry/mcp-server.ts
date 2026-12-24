@@ -18,10 +18,10 @@ async function watch(): Promise<never> {
     let pause = CHECK_EVERY_MS;
     try {
       const team = await openTeam(currentConversation());
-      const identity = team?.channel ? JSON.stringify([team.settings, team.channel.project]) : '';
+      const identity = team?.channel ? JSON.stringify([team.channel.settings, team.channel.project]) : '';
       if (team?.channel && watched !== identity) {
-        const { messenger, inbox, project } = team.channel;
-        const { user, windowsNotifications } = team.settings;
+        const { messenger, inbox, project, settings } = team.channel;
+        const { user, windowsNotifications } = settings;
         watched = identity;
         // One private channel per round keeps the whole team within Slack's limits.
         watcher = new Watcher({ messenger, inbox, local, user }, { olderThanMs: CHECK_EVERY_MS * 0.8, rooms: 1 }, (messages) => {

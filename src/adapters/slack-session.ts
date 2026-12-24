@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import type { LocalStore, Vault } from '../app/ports.ts';
+import { connectionName } from '../app/workspaces.ts';
 import { UserError } from '../core/errors.ts';
 import { callSlack } from './slack-api.ts';
 
-const RECORD = 'connection';
 const RENEW_BEFORE_MS = 10 * 60_000;
 
 const connectionSchema = z.object({
@@ -24,12 +24,11 @@ export function connectionFrom(clientId: string, answer: unknown): Connection {
   return { clientId, accessToken, refreshToken, expiresAt: Date.now() + expires_in * 1000, scopes: scope.split(',').filter(Boolean) };
 }
 
-/** The last opened record, so that it is not opened again for every request. */
-let opened: { sealed: string; connection: Connection } | null = null;
-
-/** Keeps the user's Slack connection protected on this computer and renews it in time. */
+/** Keeps the user's connection to one Slack workspace protected on this computer and renews it in time. */
 export class SlackSession {
-  private readonly parts: { local: LocalStore; vault: Vault; site: string };
+  private readonly parts: { local: LocalStore; vault: Vault; site: string; workspace: string };
+  /** The last opened record, so that it is not opened again for every request. */
+  private opened: { sealed: string; connection: Connection } | null = null;
 
   constructor(parts: SlackSession['parts']) {
     this.parts = parts;
@@ -37,8 +36,8 @@ export class SlackSession {
 
   async save(connection: Connection): Promise<void> {
     const sealed = await this.parts.vault.protect(JSON.stringify(connection));
-    this.parts.local.write(RECORD, { sealed });
-    opened = { sealed, connection };
+    this.parts.local.write(this.record, { sealed });
+    this.opened = { sealed, connection };
   }
 
   /** Gives a working token. A token that Slack rejected is replaced. */
@@ -47,7 +46,7 @@ export class SlackSession {
     const current = await this.open();
     if (isUsable(current)) return current.accessToken;
     // A renewal key works once, so only one program at a time may use it.
-    return this.parts.local.exclusive('renewing', async () => {
+    return this.parts.local.exclusive(`renewing-${this.parts.workspace}`, async () => {
       const latest = await this.open();
       if (isUsable(latest)) return latest.accessToken;
       const renewed = connectionFrom(latest.clientId, await callSlack({
@@ -61,16 +60,20 @@ export class SlackSession {
   }
 
   forget(): void {
-    this.parts.local.remove(RECORD);
-    opened = null;
+    this.parts.local.remove(this.record);
+    this.opened = null;
+  }
+
+  private get record(): string {
+    return connectionName(this.parts.workspace);
   }
 
   private async open(): Promise<Connection> {
-    const record = this.parts.local.read<{ sealed: string }>(RECORD);
+    const record = this.parts.local.read<{ sealed: string }>(this.record);
     if (!record) throw new UserError('This computer is not connected to Slack. Run the team-sync setup.');
-    if (opened?.sealed !== record.sealed) {
-      opened = { sealed: record.sealed, connection: connectionSchema.parse(JSON.parse(await this.parts.vault.reveal(record.sealed))) };
+    if (this.opened?.sealed !== record.sealed) {
+      this.opened = { sealed: record.sealed, connection: connectionSchema.parse(JSON.parse(await this.parts.vault.reveal(record.sealed))) };
     }
-    return opened.connection;
+    return this.opened.connection;
   }
 }
