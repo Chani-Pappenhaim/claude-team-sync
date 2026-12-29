@@ -171,7 +171,7 @@ export class SlackChat implements TeamChat {
       channel: conversation,
       text: toSlackText(text),
       metadata: JSON.stringify({ event_type: EVENT, event_payload: details }),
-      ...(threadTs && { thread_ts: threadTs, reply_broadcast: 'true' }),
+      ...(threadTs && { thread_ts: threadTs }),
     });
     const sent = z.object({ ts: z.string(), message: z.object({ user: z.string() }) }).parse(answer);
     return { ts: sent.ts, author: sent.message.user, text, details, threadTs: threadTs ?? null, thread: null };

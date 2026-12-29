@@ -215,7 +215,7 @@ export class FakeSlack {
         return { messages: items.map((m) => withThread(c, m)), ...rest };
       }
       case 'chat.postMessage': {
-        const more = { metadata: JSON.parse(p.metadata!), ...(p.thread_ts && { thread_ts: p.thread_ts, subtype: 'thread_broadcast' }) };
+        const more = { metadata: JSON.parse(p.metadata!), ...(p.thread_ts && { thread_ts: p.thread_ts, ...(p.reply_broadcast === 'true' && { subtype: 'thread_broadcast' }) }) };
         const message = this.type(mine(), user, p.text!, more);
         return { ts: message.ts, message };
       }

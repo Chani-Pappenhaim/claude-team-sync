@@ -97,12 +97,16 @@ export class Messenger {
     return (await this.find(id)).entry.files ?? [];
   }
 
-  /** Answers where the original was written: privately when it was private, and to everyone otherwise. */
+  /**
+   * Answers where the original was written: privately when it was private, and to everyone otherwise.
+   * The answer goes into the thread of the original, or is a new message when that thread is old.
+   */
   async reply(id: string, text: string): Promise<TeamMessage> {
     const { conversation, people, entry } = await this.find(id);
     await this.checkPeople(conversation, people);
-    const thread = { threadTs: entry.threadTs ?? entry.ts, replyTo: id };
-    return this.post('answer', { id: conversation, people }, this.check(text), thread);
+    const threadTs = entry.threadTs ?? entry.ts;
+    const isOpen = this.conversations.isOpenThread(conversation, threadTs);
+    return this.post('answer', { id: conversation, people }, this.check(text), { replyTo: id, ...(isOpen && { threadTs }) });
   }
 
   /** The current text of the person's own message, if it can be edited. */

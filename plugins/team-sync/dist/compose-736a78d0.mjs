@@ -6728,10 +6728,7 @@ var SlackChat = class {
 				event_type: EVENT,
 				event_payload: details
 			}),
-			...threadTs && {
-				thread_ts: threadTs,
-				reply_broadcast: "true"
-			}
+			...threadTs && { thread_ts: threadTs }
 		});
 		const sent = object({
 			ts: string(),
@@ -7626,7 +7623,17 @@ const HISTORY_MS = 2592e6;
 const FIRST_LIMIT = 500;
 const LIMIT = 100;
 const THREADS_PER_ROUND = 5;
+/** Answers in an older thread could be missed, because only recent messages are checked for new answers. */
+const OPEN_THREAD_MS = 12096e5;
+const OPEN_THREADS = LIMIT / 2;
+/** An edit inside a thread is not visible from outside, so a busy thread is brought again from time to time. */
+const BUSY_THREAD_MS = 36e5;
+const BRING_AGAIN_MS = 3e5;
 const secondsOf = (ts) => Number(ts.split(".")[0]);
+function mayHaveEdits({ answers, broughtAt = 0 }) {
+	const latest = answers.at(-1);
+	return latest !== void 0 && Date.now() - secondsOf(latest.ts) * 1e3 < BUSY_THREAD_MS && Date.now() - broughtAt >= BRING_AGAIN_MS;
+}
 /** Keeps a local copy of the conversations that belong to one project. */
 var Conversations = class {
 	context;
@@ -7679,6 +7686,10 @@ var Conversations = class {
 		});
 		local.prune(this.folder);
 	}
+	/** Whether everyone will still notice a new answer in the thread of this message. */
+	isOpenThread(conversation, ts) {
+		return (this.saved(conversation)?.entries.filter((e) => e.threadTs === null && e.ts > ts).length ?? 0) < OPEN_THREADS && Date.now() - secondsOf(ts) * 1e3 < OPEN_THREAD_MS;
+	}
 	add(conversation, people, entry) {
 		const saved = this.saved(conversation) ?? {
 			people,
@@ -7717,14 +7728,17 @@ var Conversations = class {
 	async bringThreads(conversation, entries, known) {
 		const threads = {};
 		const changed = [];
+		const again = [];
 		for (const entry of entries.filter((e) => e.thread)) {
 			const thread = known[entry.ts];
 			if (thread) threads[entry.ts] = thread;
 			if (thread?.state !== entry.thread) changed.push(entry);
+			else if (mayHaveEdits(thread)) again.push(entry);
 		}
-		for (const { ts, thread } of changed.reverse().slice(0, THREADS_PER_ROUND)) threads[ts] = {
+		for (const { ts, thread } of [...changed.reverse(), ...again.reverse()].slice(0, THREADS_PER_ROUND)) threads[ts] = {
 			state: thread,
-			answers: await this.context.chat.thread(conversation, ts)
+			answers: await this.context.chat.thread(conversation, ts),
+			broughtAt: Date.now()
 		};
 		return threads;
 	}
@@ -7816,18 +7830,22 @@ var Messenger = class {
 	async filesOf(id) {
 		return (await this.find(id)).entry.files ?? [];
 	}
-	/** Answers where the original was written: privately when it was private, and to everyone otherwise. */
+	/**
+	* Answers where the original was written: privately when it was private, and to everyone otherwise.
+	* The answer goes into the thread of the original, or is a new message when that thread is old.
+	*/
 	async reply(id, text) {
 		const { conversation, people, entry } = await this.find(id);
 		await this.checkPeople(conversation, people);
-		const thread = {
-			threadTs: entry.threadTs ?? entry.ts,
-			replyTo: id
-		};
+		const threadTs = entry.threadTs ?? entry.ts;
+		const isOpen = this.conversations.isOpenThread(conversation, threadTs);
 		return this.post("answer", {
 			id: conversation,
 			people
-		}, this.check(text), thread);
+		}, this.check(text), {
+			replyTo: id,
+			...isOpen && { threadTs }
+		});
 	}
 	/** The current text of the person's own message, if it can be edited. */
 	async editable(id) {

@@ -51,6 +51,23 @@ describe('Feature: messages between teammates', () => {
     expect(team.slack.channel.messages.every((m, i) => i === 0 || m.thread_ts === team.slack.channel.messages[0]!.ts)).toBe(true);
   });
 
+  it('Given a message, When it is answered, Then the answer is only in its thread and everyone still receives it', async () => {
+    const question = await team.rachel.messenger.send('question', ['all'], 'מתי?');
+    await team.sara.messenger.reply(question.id, 'מחר');
+    expect(team.slack.channel.messages[1]).toMatchObject({ thread_ts: team.slack.channel.messages[0]!.ts });
+    expect(team.slack.channel.messages[1]!.subtype).toBeUndefined();
+    for (const person of [team.rachel, team.lea]) expect((await received(person)).at(-1)).toMatchObject({ kind: 'answer', text: 'מחר', replyTo: question.id });
+  });
+
+  it.each([[49, true], [50, false]])('Given %i newer messages, When an earlier one is answered, Then a thread is used: %s', async (newer, isThread) => {
+    const question = await team.rachel.messenger.send('question', ['all'], 'מתי?');
+    for (let i = 0; i < newer; i++) team.slack.type(team.slack.channel, 'ULEA', `m${i}`);
+    await team.sara.messenger.sync();
+    await team.sara.messenger.reply(question.id, 'מחר');
+    expect(team.slack.channel.messages.at(-1)!.thread_ts !== undefined).toBe(isThread);
+    expect((await received(team.rachel)).at(-1)).toMatchObject({ kind: 'answer', text: 'מחר', replyTo: question.id });
+  });
+
   it('Given two projects, When messages are sent in one, Then the other shows none of them', async () => {
     const other = { id: 'b2'.repeat(12), name: 'other' };
     const elsewhere = [computerOf(team.site, 'ULEA', other), computerOf(team.site, 'USARA', other)] as const;
