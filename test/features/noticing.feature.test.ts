@@ -140,6 +140,27 @@ describe('Feature: staying within the limits of Slack', () => {
     expect(await received(team.sara)).toHaveLength(12);
     expect(await received(team.sara)).toHaveLength(14);
   });
+
+  it('Given an answer in a thread, When it is edited, Then teammates see the new text within minutes', async () => {
+    const question = await team.rachel.messenger.send('question', ['all'], 'מתי?');
+    const answer = await team.lea.messenger.reply(question.id, 'מחר');
+    await team.sara.messenger.sync();
+    await team.lea.messenger.edit(answer.id, 'מחרתיים');
+    const asked = team.slack.callsTo('conversations.replies').length;
+    await team.sara.messenger.sync();
+    expect(team.slack.callsTo('conversations.replies')).toHaveLength(asked);
+    later(5 * 60_000);
+    expect((await received(team.sara)).map((m) => m.text)).toEqual(['מתי?', 'מחרתיים']);
+  });
+
+  it.each([[13, true], [15, false]])('Given a message from %i days ago, When it is answered, Then a thread is used: %s', async (days, isThread) => {
+    const question = await team.rachel.messenger.send('question', ['all'], 'מתי?');
+    await team.lea.messenger.sync();
+    later(days * 24 * 60 * 60_000);
+    await team.lea.messenger.reply(question.id, 'מחר');
+    expect(team.slack.channel.messages.at(-1)!.thread_ts !== undefined).toBe(isThread);
+    expect((await received(team.rachel)).at(-1)).toMatchObject({ text: 'מחר', replyTo: question.id });
+  });
 });
 
 describe('Feature: who is working on what', () => {

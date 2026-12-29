@@ -4,11 +4,18 @@ const HISTORY_MS = 30 * 24 * 60 * 60_000;
 const FIRST_LIMIT = 500;
 const LIMIT = 100;
 const THREADS_PER_ROUND = 5;
+/** Answers in an older thread could be missed, because only recent messages are checked for new answers. */
+const OPEN_THREAD_MS = 14 * 24 * 60 * 60_000;
+const OPEN_THREADS = LIMIT / 2;
+/** An edit inside a thread is not visible from outside, so a busy thread is brought again from time to time. */
+const BUSY_THREAD_MS = 60 * 60_000;
+const BRING_AGAIN_MS = 5 * 60_000;
 
 interface Thread {
   /** The state of the thread when its answers were brought. */
   state: string;
   answers: ChatEntry[];
+  broughtAt?: number;
 }
 
 interface Saved {
@@ -26,6 +33,11 @@ export interface Located {
 }
 
 export const secondsOf = (ts: string) => Number(ts.split('.')[0]);
+
+function mayHaveEdits({ answers, broughtAt = 0 }: Thread): boolean {
+  const latest = answers.at(-1);
+  return latest !== undefined && Date.now() - secondsOf(latest.ts) * 1000 < BUSY_THREAD_MS && Date.now() - broughtAt >= BRING_AGAIN_MS;
+}
 
 /** Keeps a local copy of the conversations that belong to one project. */
 export class Conversations {
@@ -68,6 +80,12 @@ export class Conversations {
     local.prune(this.folder);
   }
 
+  /** Whether everyone will still notice a new answer in the thread of this message. */
+  isOpenThread(conversation: string, ts: string): boolean {
+    const newer = this.saved(conversation)?.entries.filter((e) => e.threadTs === null && e.ts > ts).length ?? 0;
+    return newer < OPEN_THREADS && Date.now() - secondsOf(ts) * 1000 < OPEN_THREAD_MS;
+  }
+
   add(conversation: string, people: string[] | null, entry: ChatEntry): void {
     const saved = this.saved(conversation) ?? { people, fetchedAt: 0, entries: [], threads: {} };
     this.context.local.write(this.file(conversation), { ...saved, entries: [...saved.entries, entry] });
@@ -98,13 +116,15 @@ export class Conversations {
   private async bringThreads(conversation: string, entries: ChatEntry[], known: Record<string, Thread>): Promise<Record<string, Thread>> {
     const threads: Record<string, Thread> = {};
     const changed: ChatEntry[] = [];
+    const again: ChatEntry[] = [];
     for (const entry of entries.filter((e) => e.thread)) {
       const thread = known[entry.ts];
       if (thread) threads[entry.ts] = thread;
       if (thread?.state !== entry.thread) changed.push(entry);
+      else if (mayHaveEdits(thread)) again.push(entry);
     }
-    for (const { ts, thread } of changed.reverse().slice(0, THREADS_PER_ROUND)) {
-      threads[ts] = { state: thread!, answers: await this.context.chat.thread(conversation, ts) };
+    for (const { ts, thread } of [...changed.reverse(), ...again.reverse()].slice(0, THREADS_PER_ROUND)) {
+      threads[ts] = { state: thread!, answers: await this.context.chat.thread(conversation, ts), broughtAt: Date.now() };
     }
     return threads;
   }
